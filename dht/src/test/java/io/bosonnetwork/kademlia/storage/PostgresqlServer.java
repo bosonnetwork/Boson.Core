@@ -12,7 +12,7 @@ public class PostgresqlServer {
 
 	public static PostgresqlServer start(String database, String username, String password) {
 		DockerImageName image = DockerImageName
-				.parse("postgres:18-alpine");
+				.parse("postgres:18-bookworm");
 
 		PostgreSQLContainer container = new PostgreSQLContainer(image)
 				.withDatabaseName(database)
