@@ -1653,20 +1653,14 @@ public class BouncyCastleCryptoProvider implements CryptoProvider {
 					.addExtension(Extension.extendedKeyUsage, false,
 							new ExtendedKeyUsage(new KeyPurposeId[]{KeyPurposeId.id_kp_serverAuth, KeyPurposeId.id_kp_clientAuth}));
 
-			// Optional Boson identity binding as standard issuerAltName URI GeneralNames, so peers can pin
-			// the identity via HybridTrustManager: the current form (boson:certbind:1, an Ed25519 signature
-			// over its label and the ECDSA SubjectPublicKeyInfo), then the first form (a signature over the
-			// bare SPKI) for clients that predate it. Verifiers take the current form when it is there.
+			// An issuerAltName URI binds the ECDSA SubjectPublicKeyInfo to the Boson identity.
 			if (identityKey != null) {
 				byte[] spki = keyPair.getPublic().getEncoded();
 				byte[] sk = identityKey.bytes();
 				byte[] publicKey = Arrays.copyOfRange(sk, 32, 64);
-				String current = CertUtil.formatCertBinding(publicKey, ed25519Sign(CertUtil.certBindingMessage(spki), identityKey));
-				String legacy = CertUtil.formatLegacyIdentityBinding(publicKey, ed25519Sign(spki, identityKey));
-				builder.addExtension(Extension.issuerAlternativeName, false, new GeneralNames(new GeneralName[] {
-						new GeneralName(GeneralName.uniformResourceIdentifier, current),
-						new GeneralName(GeneralName.uniformResourceIdentifier, legacy)
-				}));
+				String binding = CertUtil.formatCertBinding(publicKey, ed25519Sign(CertUtil.certBindingMessage(spki), identityKey));
+				builder.addExtension(Extension.issuerAlternativeName, false,
+						new GeneralNames(new GeneralName(GeneralName.uniformResourceIdentifier, binding)));
 			}
 
 			X509CertificateHolder certHolder = builder.build(signer);

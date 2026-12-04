@@ -491,8 +491,7 @@ public interface CryptoProvider {
 	 * ({@code boson:certbind:1:<base58 public key>:<base64url signature>}, see {@link CertUtil}) binds the
 	 * ECDSA key to a Boson identity: the signature covers {@link CertUtil#certBindingMessage(byte[])}, its
 	 * label and the certificate's {@code SubjectPublicKeyInfo} DER, letting {@link HybridTrustManager} pin
-	 * the identity even though the TLS key is not the identity key. Providers may add the first form of the
-	 * binding beside it, for clients that predate it, as the Bouncy Castle provider does.
+	 * the identity even though the TLS key is not the identity key.
 	 * <p>
 	 * At least one Subject Alternative Name (SAN) entry must be produced: if both {@code ipAddress} and
 	 * {@code hostName} are {@code null} the implementation throws {@link IllegalArgumentException}.

@@ -678,8 +678,7 @@ public class SodiumCryptoProvider implements CryptoProvider {
 			Date notBefore = Date.from(now.minus(10, ChronoUnit.MINUTES));
 			Date notAfter = Date.from(now.plus(3650, ChronoUnit.DAYS));
 
-			// Boson identity binding, current form only: Ed25519 signature over its label and the ECDSA SPKI,
-			// encoded as an issuerAltName URI.
+			// The issuerAltName URI carries an Ed25519 signature over the binding label and the ECDSA SPKI.
 			String bindingUri = null;
 			if (identityKey != null) {
 				byte[] sk = identityKey.bytes();

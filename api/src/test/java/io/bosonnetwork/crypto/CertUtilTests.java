@@ -42,6 +42,7 @@ import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 
@@ -276,31 +277,23 @@ public class CertUtilTests {
 				new ByteArrayInputStream(result.cert().getBytes()));
 		X509Certificate[] chain = {cert};
 
-		// The cert is a browser-compatible ECDSA cert carrying the Boson identity binding in issuerAltName:
-		// the current form first, then the first form for clients that predate it.
+		// The browser-compatible ECDSA certificate carries one Boson identity binding.
 		assertEquals("EC", cert.getPublicKey().getAlgorithm());
 		assertNotNull(cert.getIssuerAlternativeNames(), "issuerAltName should be present");
 		List<String> uris = cert.getIssuerAlternativeNames().stream()
 				.filter(e -> e.get(1) instanceof String)
 				.map(e -> (String) e.get(1))
 				.toList();
-		assertEquals(2, uris.size());
+		assertEquals(1, uris.size());
 		assertTrue(uris.get(0).startsWith("boson:certbind:1:"), uris.get(0));
-		assertTrue(uris.get(1).startsWith(CertUtil.LEGACY_ID_BINDING_URI_PREFIX), uris.get(1));
 
 		byte[] spki = cert.getPublicKey().getEncoded();
-		CertUtil.IdentityBinding current = CertUtil.parseIdentityBinding(uris.get(0));
-		assertNotNull(current);
-		assertFalse(current.legacy());
-		assertArrayEquals(id.publicKey().bytes(), current.publicKey());
-		assertTrue(Signature.verify(CertUtil.certBindingMessage(spki), current.signature(), id.publicKey()));
-		// The current signature covers its label: it is no signature over the bare SPKI.
-		assertFalse(Signature.verify(spki, current.signature(), id.publicKey()));
-
-		CertUtil.IdentityBinding legacy = CertUtil.parseIdentityBinding(uris.get(1));
-		assertNotNull(legacy);
-		assertTrue(legacy.legacy());
-		assertTrue(Signature.verify(spki, legacy.signature(), id.publicKey()));
+		CertUtil.IdentityBinding binding = CertUtil.parseIdentityBinding(uris.get(0));
+		assertNotNull(binding);
+		assertArrayEquals(id.publicKey().bytes(), binding.publicKey());
+		assertArrayEquals(CertUtil.certBindingMessage(spki), binding.signedMessage(spki));
+		assertTrue(Signature.verify(binding.signedMessage(spki), binding.signature(), id.publicKey()));
+		assertFalse(Signature.verify(spki, binding.signature(), id.publicKey()));
 
 		// A trust manager pinning the correct identity accepts it.
 		HybridTrustManager good = new HybridTrustManager("cn-ignored-for-binding", id.publicKey().bytes());
@@ -360,23 +353,24 @@ public class CertUtilTests {
 	}
 
 	@Test
-	public void testANodeFromBeforeCertBindStillVerifies() throws Exception {
+	public void testAnOldBindingAloneIsRejected() throws Exception {
 		Signature.KeyPair id = Signature.KeyPair.random();
 		KeyPair tls = ecdsaKeyPair();
 		byte[] spki = tls.getPublic().getEncoded();
-		X509Certificate cert = ecdsaCert(tls,
-				CertUtil.formatLegacyIdentityBinding(id.publicKey().bytes(), Signature.sign(spki, id.privateKey())));
+		String oldBinding = oldBinding(id, spki);
+		assertNull(CertUtil.parseIdentityBinding(oldBinding));
+		X509Certificate cert = ecdsaCert(tls, oldBinding);
 
 		HybridTrustManager tm = new HybridTrustManager("cn-ignored", id.publicKey().bytes());
-		assertDoesNotThrow(() -> tm.checkServerTrusted(new X509Certificate[] {cert}, "ECDHE_ECDSA"));
+		assertThrows(CertificateException.class, () -> tm.checkServerTrusted(new X509Certificate[] {cert}, "ECDHE_ECDSA"));
 	}
 
 	@Test
-	public void testACertBindOnlyCertificateVerifies() throws Exception {
+	public void testACertificateWithBothBindingsVerifies() throws Exception {
 		Signature.KeyPair id = Signature.KeyPair.random();
 		KeyPair tls = ecdsaKeyPair();
 		byte[] spki = tls.getPublic().getEncoded();
-		X509Certificate cert = ecdsaCert(tls,
+		X509Certificate cert = ecdsaCert(tls, oldBinding(id, spki),
 				CertUtil.formatCertBinding(id.publicKey().bytes(), Signature.sign(CertUtil.certBindingMessage(spki), id.privateKey())));
 
 		HybridTrustManager tm = new HybridTrustManager("cn-ignored", id.publicKey().bytes());
@@ -384,15 +378,12 @@ public class CertUtilTests {
 	}
 
 	@Test
-	public void testABrokenCertBindIsNotRescuedByTheFirstForm() throws Exception {
-		// A certificate with a current binding is judged by it alone: a valid first-form binding beside a
-		// bad current one doesn't make it acceptable.
+	public void testABrokenCertBindIsRejectedEvenWithAnOldBinding() throws Exception {
 		Signature.KeyPair id = Signature.KeyPair.random();
 		KeyPair tls = ecdsaKeyPair();
 		byte[] spki = tls.getPublic().getEncoded();
-		X509Certificate cert = ecdsaCert(tls,
-				CertUtil.formatCertBinding(id.publicKey().bytes(), Signature.sign(spki, id.privateKey())),
-				CertUtil.formatLegacyIdentityBinding(id.publicKey().bytes(), Signature.sign(spki, id.privateKey())));
+		X509Certificate cert = ecdsaCert(tls, oldBinding(id, spki),
+				CertUtil.formatCertBinding(id.publicKey().bytes(), Signature.sign(spki, id.privateKey())));
 
 		HybridTrustManager tm = new HybridTrustManager("cn-ignored", id.publicKey().bytes());
 		assertThrows(CertificateException.class, () -> tm.checkServerTrusted(new X509Certificate[] {cert}, "ECDHE_ECDSA"));
@@ -405,5 +396,10 @@ public class CertUtilTests {
 
 		HybridTrustManager tm = new HybridTrustManager("cn-ignored", id.publicKey().bytes());
 		assertThrows(CertificateException.class, () -> tm.checkServerTrusted(new X509Certificate[] {cert}, "ECDHE_ECDSA"));
+	}
+
+	private static String oldBinding(Signature.KeyPair id, byte[] spki) throws Exception {
+		return "boson:ed25519:" + Base58.encode(id.publicKey().bytes()) + ":" +
+				Base64.getUrlEncoder().withoutPadding().encodeToString(Signature.sign(spki, id.privateKey()));
 	}
 }

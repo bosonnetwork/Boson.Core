@@ -276,9 +276,6 @@ public class HybridTrustManager extends X509ExtendedTrustManager {
 		if (names == null)
 			return null;
 
-		// The current form wins wherever it appears; the first form counts only in a certificate that
-		// carries no current one (a node from before it), so it can't stand in for a current one.
-		CertUtil.IdentityBinding legacy = null;
 		for (List<?> entry : names) {
 			// GeneralName type 6 == uniformResourceIdentifier; value is the URI String.
 			if (entry.size() >= 2 && entry.get(0) instanceof Integer type && type == 6
@@ -289,15 +286,11 @@ public class HybridTrustManager extends X509ExtendedTrustManager {
 				} catch (IllegalArgumentException e) {
 					throw new CertificateException("Malformed Boson identity binding", e);
 				}
-				if (binding == null)
-					continue;
-				if (!binding.legacy())
+				if (binding != null)
 					return binding;
-				if (legacy == null)
-					legacy = binding;
 			}
 		}
-		return legacy;
+		return null;
 	}
 
 	/**
@@ -317,12 +310,11 @@ public class HybridTrustManager extends X509ExtendedTrustManager {
 		if (!Arrays.equals(binding.publicKey(), expectedPublicKey))
 			throw new CertificateException("Identity binding public key mismatch");
 
-		// The binding signature covers its label and the certificate's SubjectPublicKeyInfo DER encoding
-		// (the first form: the SPKI alone).
 		byte[] spki = cert.getPublicKey().getEncoded();
 		boolean valid;
 		try {
-			valid = Signature.verify(binding.signedMessage(spki), binding.signature(), Signature.PublicKey.fromBytes(binding.publicKey()));
+			valid = Signature.verify(binding.signedMessage(spki), binding.signature(),
+					Signature.PublicKey.fromBytes(binding.publicKey()));
 		} catch (Exception e) {
 			throw new CertificateException("Invalid identity binding signature", e);
 		}
