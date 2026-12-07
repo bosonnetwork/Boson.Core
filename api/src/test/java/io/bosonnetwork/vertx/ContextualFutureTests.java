@@ -8,10 +8,15 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import io.vertx.core.Context;
 import io.vertx.core.Future;
@@ -347,14 +352,18 @@ public class ContextualFutureTests {
 		Promise<String> producer = Promise.promise();
 		ContextualFuture<String> f = ContextualFuture.of(pendingSource(producer));
 		CompletableFuture<String> dependent = f.thenApply(v -> v);
+		var cancelledInCallback = new AtomicReference<Boolean>();
+		f.whenComplete((value, cause) -> cancelledInCallback.set(f.isCancelled()));
 
 		assertTrue(f.cancel(false));
 		assertTrue(f.isCancelled());
+		assertEquals(Boolean.TRUE, cancelledInCallback.get());
 		assertTrue(f.isDone());
-		assertThrows(java.util.concurrent.CancellationException.class, f::get);
-		assertThrows(java.util.concurrent.CancellationException.class, f::join);
+		assertThrows(CancellationException.class, f::get);
+		assertThrows(CancellationException.class, f::join);
+		assertFalse(dependent.isCancelled());
 		ExecutionException e = assertThrows(ExecutionException.class, () -> dependent.get(5, TimeUnit.SECONDS));
-		assertInstanceOf(java.util.concurrent.CancellationException.class, e.getCause());
+		assertInstanceOf(CancellationException.class, e.getCause());
 
 		// Still cancelled after the operation behind it finishes; cancelling again reports so.
 		producer.complete("late");
@@ -366,6 +375,106 @@ public class ContextualFutureTests {
 		assertFalse(done.cancel(true));
 		assertFalse(done.isCancelled());
 		assertEquals("done", done.get());
+	}
+
+	@Test
+	void aDirectCancellationCauseCancelsTheFuture() {
+		var cause = new CancellationException("cancelled");
+		var explicitlyCompleted = ContextualFuture.of(Promise.<String>promise().future());
+		assertTrue(explicitlyCompleted.completeExceptionally(cause));
+		var javaFuture = CompletableFuture.<String>failedFuture(cause);
+		for (var future : List.of(explicitlyCompleted, ContextualFuture.<String>failedFuture(cause),
+				ContextualFuture.of(javaFuture), ContextualFuture.of(Future.<String>failedFuture(cause)))) {
+			assertTrue(future.isCancelled());
+			assertTrue(future.cancel(true));
+			assertSame(cause, assertThrows(CancellationException.class, future::get));
+			assertSame(cause, assertThrows(CancellationException.class, future::join));
+			assertSame(cause, assertThrows(CancellationException.class, () -> future.getNow("pending")));
+		}
+	}
+
+	@Test
+	void cancellationPropagatesAsADependentFailure() {
+		var source = ContextualFuture.of(Promise.<String>promise().future());
+		var cause = new CancellationException("cancelled");
+		var mapped = source.thenApply(String::length);
+		var observed = new AtomicReference<Throwable>();
+		mapped.whenComplete((value, error) -> observed.set(error));
+		List<CompletableFuture<?>> dependents = List.of(mapped, source.copy(),
+				source.minimalCompletionStage().toCompletableFuture(),
+				ContextualFuture.allOf(source), ContextualFuture.anyOf(source),
+				ContextualFuture.succeededFuture("ready").thenCompose(value -> source));
+		source.completeExceptionally(cause);
+
+		for (var dependent : dependents) {
+			assertFalse(dependent.isCancelled());
+			var failure = assertThrows(CompletionException.class, dependent::join);
+			assertSame(cause, failure.getCause());
+			assertSame(failure, assertThrows(CompletionException.class, () -> dependent.getNow(null)));
+			assertSame(cause, assertThrows(ExecutionException.class, dependent::get).getCause());
+			assertSame(cause, assertThrows(ExecutionException.class, () -> dependent.get(1, TimeUnit.SECONDS)).getCause());
+		}
+		assertSame(assertThrows(CompletionException.class, mapped::join), observed.get());
+	}
+
+	@Test
+	void cancellingADependentSkipsItsActionWhenTheSourceCompletes() {
+		var source = ContextualFuture.of(Promise.<String>promise().future());
+		var other = new CompletableFuture<String>();
+		var actions = new AtomicInteger();
+		List<CompletableFuture<?>> dependents = List.of(
+				source.thenApply(value -> actions.incrementAndGet()),
+				source.thenCompose(value -> CompletableFuture.completedFuture(actions.incrementAndGet())),
+				source.whenComplete((value, cause) -> actions.incrementAndGet()),
+				source.handle((value, cause) -> actions.incrementAndGet()),
+				source.thenCombine(other, (a, b) -> actions.incrementAndGet()),
+				source.applyToEither(other, value -> actions.incrementAndGet()));
+
+		for (var dependent : dependents)
+			assertTrue(dependent.cancel(false));
+		assertFalse(source.isDone());
+		assertFalse(other.isDone());
+		source.complete("source");
+		other.complete("other");
+		assertEquals(0, actions.get());
+
+		var failed = ContextualFuture.of(Promise.<String>promise().future());
+		var recovered = failed.exceptionally(cause -> {
+			actions.incrementAndGet();
+			return "recovered";
+		});
+		assertTrue(recovered.cancel(false));
+		failed.completeExceptionally(new IllegalStateException("failed"));
+		assertEquals(0, actions.get());
+	}
+
+	@Test
+	void cancellingAnAsyncDependentSkipsItsQueuedAction() {
+		var queued = new ArrayList<Runnable>();
+		var actions = new AtomicInteger();
+		var source = ContextualFuture.of(Promise.<String>promise().future());
+		var dependent = source.thenApplyAsync(value -> actions.incrementAndGet(), queued::add);
+		source.complete("ready");
+		assertEquals(1, queued.size());
+		assertTrue(dependent.cancel(false));
+
+		queued.get(0).run();
+		assertEquals(0, actions.get());
+		assertTrue(dependent.isCancelled());
+		assertEquals("ready", source.join());
+	}
+
+	@Test
+	void cancellationThrownByCompleteAsyncFailsTheFuture() {
+		var future = ContextualFuture.of(Promise.<String>promise().future());
+		var cause = new CancellationException("supplier failed");
+		future.completeAsync(() -> {
+			throw cause;
+		}, Runnable::run);
+
+		assertFalse(future.isCancelled());
+		assertTrue(future.isDone());
+		assertSame(cause, assertThrows(CompletionException.class, future::join).getCause());
 	}
 
 	@Test
