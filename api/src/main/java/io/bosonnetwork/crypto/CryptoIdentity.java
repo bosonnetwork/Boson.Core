@@ -26,6 +26,8 @@ import java.util.Arrays;
 import java.util.Objects;
 import javax.security.auth.Destroyable;
 
+import org.jspecify.annotations.Nullable;
+
 import io.bosonnetwork.CryptoContext;
 import io.bosonnetwork.Id;
 import io.bosonnetwork.Identity;
@@ -38,8 +40,9 @@ import io.bosonnetwork.Identity;
 public class CryptoIdentity implements Identity, Destroyable {
 	private final Id id;
 	private final Signature.KeyPair keyPair;
-	private final CryptoBox.KeyPair encryptionKeyPair;
-	private boolean destroyed = false;
+	// Lazily initialized on first encryption use; coordinated with destroy() via this monitor.
+	private volatile CryptoBox.@Nullable KeyPair encryptionKeyPair;
+	private volatile boolean destroyed = false;
 
 	/**
 	 * Constructs a new {@code CryptoIdentity} with a randomly generated signature key pair.
@@ -64,7 +67,6 @@ public class CryptoIdentity implements Identity, Destroyable {
 	 */
 	public CryptoIdentity(Signature.KeyPair keyPair) {
 		this.keyPair = keyPair;
-		this.encryptionKeyPair = CryptoBox.KeyPair.fromSignatureKeyPair(keyPair);
 		this.id = Id.of(keyPair.publicKey().bytes());
 	}
 
@@ -106,7 +108,7 @@ public class CryptoIdentity implements Identity, Destroyable {
 		// TODO: how to avoid the memory copy?!
 		CryptoBox.Nonce nonce = CryptoBox.Nonce.random();
 		CryptoBox.PublicKey pk = recipient.toEncryptionKey();
-		CryptoBox.PrivateKey sk = encryptionKeyPair.privateKey();
+		CryptoBox.PrivateKey sk = getEncryptionKeyPair().privateKey();
 		byte[] cipher = CryptoBox.encrypt(data, pk, sk, nonce);
 
 		byte[] buf = new byte[CryptoBox.Nonce.BYTES + cipher.length];
@@ -126,7 +128,7 @@ public class CryptoIdentity implements Identity, Destroyable {
 
 		CryptoBox.Nonce n = CryptoBox.Nonce.fromBytes(nonce);
 		CryptoBox.PublicKey pk = recipient.toEncryptionKey();
-		CryptoBox.PrivateKey sk = encryptionKeyPair.privateKey();
+		CryptoBox.PrivateKey sk = getEncryptionKeyPair().privateKey();
 		return CryptoBox.encrypt(data, pk, sk, n);
 	}
 
@@ -146,7 +148,7 @@ public class CryptoIdentity implements Identity, Destroyable {
 		CryptoBox.Nonce nonce = CryptoBox.Nonce.fromBytes(n);
 
 		CryptoBox.PublicKey pk = sender.toEncryptionKey();
-		CryptoBox.PrivateKey sk = encryptionKeyPair.privateKey();
+		CryptoBox.PrivateKey sk = getEncryptionKeyPair().privateKey();
 		byte[] cipher = Arrays.copyOfRange(data, CryptoBox.Nonce.BYTES, data.length);
 		return CryptoBox.decrypt(cipher, pk, sk, nonce);
 	}
@@ -166,7 +168,7 @@ public class CryptoIdentity implements Identity, Destroyable {
 		CryptoBox.Nonce n = CryptoBox.Nonce.fromBytes(nonce);
 
 		CryptoBox.PublicKey pk = sender.toEncryptionKey();
-		CryptoBox.PrivateKey sk = encryptionKeyPair.privateKey();
+		CryptoBox.PrivateKey sk = getEncryptionKeyPair().privateKey();
 		return CryptoBox.decrypt(data, pk, sk, n);
 	}
 
@@ -178,7 +180,7 @@ public class CryptoIdentity implements Identity, Destroyable {
 		Objects.requireNonNull(id, "id");
 
 		CryptoBox.PublicKey pk = id.toEncryptionKey();
-		CryptoBox box = CryptoBox.fromKeys(pk, encryptionKeyPair.privateKey());
+		CryptoBox box = CryptoBox.fromKeys(pk, getEncryptionKeyPair().privateKey());
 		return new CryptoContext(id, box);
 	}
 
@@ -195,9 +197,26 @@ public class CryptoIdentity implements Identity, Destroyable {
 	 * Returns the encryption key pair derived from the signature key pair.
 	 *
 	 * @return the {@link CryptoBox.KeyPair} used for encryption and decryption
+	 * @throws IllegalStateException if this identity has been destroyed
 	 */
 	public CryptoBox.KeyPair getEncryptionKeyPair() {
-		return encryptionKeyPair;
+		if (destroyed)
+			throw new IllegalStateException("Identity has been destroyed");
+
+		CryptoBox.KeyPair k = this.encryptionKeyPair;
+		if (k == null) {
+			synchronized (this) {
+				if (destroyed)
+					throw new IllegalStateException("Identity has been destroyed");
+
+				k = this.encryptionKeyPair;
+				if (k == null) {
+					k = CryptoBox.KeyPair.fromSignatureKeyPair(keyPair);
+					this.encryptionKeyPair = k;
+				}
+			}
+		}
+		return k;
 	}
 
 	@Override
@@ -221,11 +240,15 @@ public class CryptoIdentity implements Identity, Destroyable {
 	 * After this call the identity must not be used for further cryptographic operations.
 	 */
 	@Override
-	public void destroy() {
+	public synchronized void destroy() {
 		if (!destroyed) {
-			keyPair.destroy();
-			encryptionKeyPair.destroy();
 			destroyed = true;
+			keyPair.destroy();
+			CryptoBox.KeyPair k = this.encryptionKeyPair;
+			if (k != null) {
+				k.destroy();
+				this.encryptionKeyPair = null;
+			}
 		}
 	}
 
