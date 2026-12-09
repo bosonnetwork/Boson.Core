@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.junit.jupiter.api.Test;
 
@@ -168,5 +170,78 @@ public class CryptoIdentityTests {
 		cipher = bob.encrypt(alice.getId(), message);
 		plain = ctxAlice.decrypt(cipher);
 		assertArrayEquals(message, plain);
+	}
+
+	@Test
+	void testDestroyBeforeEncryptionKeyInitialization() {
+		CryptoIdentity identity = new CryptoIdentity();
+		Identity peer = new CryptoIdentity();
+
+		assertFalse(identity.isDestroyed());
+		identity.destroy();
+		assertTrue(identity.isDestroyed());
+		assertTrue(identity.getKeyPair().isDestroyed());
+
+		// Calling destroy() again is a no-op
+		identity.destroy();
+		assertTrue(identity.isDestroyed());
+
+		assertThrows(IllegalStateException.class, identity::getEncryptionKeyPair);
+		assertThrows(IllegalStateException.class, () -> identity.encrypt(peer.getId(), "data".getBytes()));
+	}
+
+	@Test
+	void testDestroyAfterEncryptionKeyInitialization() {
+		CryptoIdentity identity = new CryptoIdentity();
+		Identity peer = new CryptoIdentity();
+
+		CryptoBox.KeyPair encryptionKeyPair = identity.getEncryptionKeyPair();
+		assertNotNull(encryptionKeyPair);
+		assertSame(encryptionKeyPair, identity.getEncryptionKeyPair());
+		assertFalse(encryptionKeyPair.isDestroyed());
+
+		identity.destroy();
+		assertTrue(identity.isDestroyed());
+		assertTrue(identity.getKeyPair().isDestroyed());
+		assertTrue(encryptionKeyPair.isDestroyed());
+
+		assertThrows(IllegalStateException.class, identity::getEncryptionKeyPair);
+		assertThrows(IllegalStateException.class, () -> identity.encrypt(peer.getId(), "data".getBytes()));
+	}
+
+	@Test
+	void testConcurrentGetEncryptionKeyPairReturnsSameInstance() throws Exception {
+		CryptoIdentity identity = new CryptoIdentity();
+
+		int threads = 8;
+		CountDownLatch start = new CountDownLatch(1);
+		CountDownLatch finished = new CountDownLatch(threads);
+		AtomicReferenceArray<CryptoBox.KeyPair> results = new AtomicReferenceArray<>(threads);
+
+		for (int i = 0; i < threads; i++) {
+			int index = i;
+			Thread thread = new Thread(() -> {
+				try {
+					start.await();
+					results.set(index, identity.getEncryptionKeyPair());
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				} finally {
+					finished.countDown();
+				}
+			});
+			thread.start();
+		}
+
+		start.countDown();
+		assertTrue(finished.await(30, TimeUnit.SECONDS), "concurrent initialization did not finish");
+
+		CryptoBox.KeyPair expected = results.get(0);
+		assertNotNull(expected);
+		for (int i = 1; i < threads; i++)
+			assertSame(expected, results.get(i));
+
+		identity.destroy();
+		assertTrue(expected.isDestroyed());
 	}
 }
