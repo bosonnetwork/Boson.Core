@@ -215,6 +215,23 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	}
 
 	/**
+	 * Converts a {@link CompletionStage} into a Vert.x {@link Future}.
+	 * If the stage is already a {@link ContextualFuture}, its underlying Vert.x {@link Future}
+	 * is returned directly without an intermediate bridge.
+	 *
+	 * @param stage the completion stage to convert
+	 * @param <U>   the result type
+	 * @return a Vert.x {@link Future} completing with the same outcome as {@code stage}
+	 */
+	@SuppressWarnings("unchecked")
+	public static <U> @NonNull Future<U> toVertxFuture(@NonNull CompletionStage<? extends U> stage) {
+		Objects.requireNonNull(stage, "stage");
+		if (stage instanceof ContextualFuture<?> cf)
+			return (Future<U>) cf.future;
+		return (Future<U>) Future.fromCompletionStage(stage);
+	}
+
+	/**
 	 * Creates a ContextualFuture wrapper around an existing Vert.x Future.
 	 *
 	 * @param future the Vert.x Future
@@ -223,6 +240,17 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 */
 	public static <T> @NonNull ContextualFuture<T> of(@NonNull Future<T> future) {
 		return new ContextualFuture<>(future);
+	}
+
+	/**
+	 * Creates a ContextualFuture wrapper around an existing Vert.x Promise.
+	 *
+	 * @param promise the Vert.x Promise
+	 * @param <T>     the type of the ContextualFuture result
+	 * @return a new ContextualFuture wrapping the given promise
+	 */
+	public static <T> @NonNull ContextualFuture<T> of(@NonNull Promise<T> promise) {
+		return new ContextualFuture<>(promise.future());
 	}
 
 	/**
@@ -520,7 +548,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	public <U, V> @NonNull ContextualFuture<V> thenCombine(@NonNull CompletionStage<? extends U> other,
 	                                                       @NonNull BiFunction<? super T, ? super U, ? extends V> fn) {
 		Future<T> source = future;
-		Future<? extends U> otherFuture = Future.fromCompletionStage(other);
+		Future<? extends U> otherFuture = toVertxFuture(other);
 		// The behavior of Future.all is similar to CompletableFuture.thenCombine...
 		return mapStage(Future.all(source, otherFuture), null, ignored -> fn.apply(source.result(), otherFuture.result()));
 	}
@@ -536,7 +564,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	                                                            @NonNull BiFunction<? super T, ? super U, ? extends V> fn,
 	                                                            @NonNull Executor executor) {
 		Future<T> source = future;
-		Future<? extends U> otherFuture = Future.fromCompletionStage(other);
+		Future<? extends U> otherFuture = toVertxFuture(other);
 		return mapStage(Future.all(source, otherFuture), Objects.requireNonNull(executor),
 				ignored -> fn.apply(source.result(), otherFuture.result()));
 	}
@@ -612,7 +640,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 	@Override
 	public <U> @NonNull ContextualFuture<U> applyToEither(@NonNull CompletionStage<? extends T> other, @NonNull Function<? super T, U> fn) {
-		Future<? extends T> otherFuture = Future.fromCompletionStage(other);
+		Future<? extends T> otherFuture = toVertxFuture(other);
 		return mapStage(either(otherFuture), null, fn::apply);
 	}
 
@@ -624,7 +652,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public <U> @NonNull ContextualFuture<U> applyToEitherAsync(@NonNull CompletionStage<? extends T> other,
 	                                                           @NonNull Function<? super T, U> fn, @NonNull Executor executor) {
-		Future<? extends T> otherFuture = Future.fromCompletionStage(other);
+		Future<? extends T> otherFuture = toVertxFuture(other);
 		return mapStage(either(otherFuture), Objects.requireNonNull(executor), fn::apply);
 	}
 
@@ -653,7 +681,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 	@Override
 	public @NonNull ContextualFuture<Void> runAfterEither(@NonNull CompletionStage<?> other, @NonNull Runnable action) {
-		Future<?> otherFuture = Future.fromCompletionStage(other);
+		Future<?> otherFuture = toVertxFuture(other);
 		return mapStage(eitherSettled(future, otherFuture), null, ignored -> {
 			action.run();
 			return null;
@@ -668,7 +696,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public @NonNull ContextualFuture<Void> runAfterEitherAsync(@NonNull CompletionStage<?> other, @NonNull Runnable action,
 	                                                           @NonNull Executor executor) {
-		Future<?> otherFuture = Future.fromCompletionStage(other);
+		Future<?> otherFuture = toVertxFuture(other);
 		return mapStage(eitherSettled(future, otherFuture), Objects.requireNonNull(executor), ignored -> {
 			action.run();
 			return null;
@@ -677,7 +705,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 	@Override
 	public <U> @NonNull ContextualFuture<U> thenCompose(@NonNull Function<? super T, ? extends CompletionStage<U>> fn) {
-		return composeStage(future, null, value -> Future.fromCompletionStage(fn.apply(value)));
+		return composeStage(future, null, value -> toVertxFuture(fn.apply(value)));
 	}
 
 	@Override
@@ -688,7 +716,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public <U> @NonNull ContextualFuture<U> thenComposeAsync(@NonNull Function<? super T, ? extends CompletionStage<U>> fn,
 	                                                         @NonNull Executor executor) {
-		return composeStage(future, Objects.requireNonNull(executor), value -> Future.fromCompletionStage(fn.apply(value)));
+		return composeStage(future, Objects.requireNonNull(executor), value -> toVertxFuture(fn.apply(value)));
 	}
 
 	@Override
@@ -754,7 +782,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 	@Override
 	public @NonNull ContextualFuture<T> exceptionallyCompose(@NonNull Function<Throwable, ? extends CompletionStage<T>> fn) {
-		return recoverStage(future, null, cause -> Future.fromCompletionStage(fn.apply(cause)));
+		return recoverStage(future, null, cause -> toVertxFuture(fn.apply(cause)));
 	}
 
 	@Override
@@ -765,7 +793,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public @NonNull ContextualFuture<T> exceptionallyComposeAsync(@NonNull Function<Throwable, ? extends CompletionStage<T>> fn,
 	                                                              @NonNull Executor executor) {
-		return recoverStage(future, Objects.requireNonNull(executor), cause -> Future.fromCompletionStage(fn.apply(cause)));
+		return recoverStage(future, Objects.requireNonNull(executor), cause -> toVertxFuture(fn.apply(cause)));
 	}
 
 	@Override
