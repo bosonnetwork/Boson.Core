@@ -288,7 +288,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 */
 	public static <T> @NonNull Future<T> onCaller(@NonNull Future<T> future) {
 		Context caller = Vertx.currentContext();
-		if (caller == null)
+		if (caller == null || (future instanceof FutureInternal<?> internal && internal.context() == caller))
 			return future;
 
 		// A completed future's result is fixed: hand it over at once rather than through the future's own
@@ -313,6 +313,17 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 */
 	public static <T> @NonNull ContextualFuture<T> ofCaller(@NonNull Future<T> future) {
 		return new ContextualFuture<>(onCaller(future));
+	}
+
+	/**
+	 * Wraps a Vert.x Promise completed on the calling thread's Vert.x context: see {@link #onCaller(Future)}.
+	 *
+	 * @param promise the API's promise
+	 * @param <T>     the result type
+	 * @return a ContextualFuture of the caller's context
+	 */
+	public static <T> @NonNull ContextualFuture<T> ofCaller(@NonNull Promise<T> promise) {
+		return new ContextualFuture<>(onCaller(promise.future()));
 	}
 
 	/**
