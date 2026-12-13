@@ -664,7 +664,7 @@ public record NodeConfiguration(Vertx vertx, NodeListenOptions listen, Signature
 		 * @throws IllegalStateException if no suitable IPv4 address is found
 		 */
 		public Builder autoHost4() {
-			InetAddress addr = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+			InetAddress addr = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 			if (addr == null)
 				throw new IllegalStateException("No available IPv4 address");
 
@@ -678,7 +678,7 @@ public record NodeConfiguration(Vertx vertx, NodeListenOptions listen, Signature
 		 * @throws IllegalStateException if no suitable IPv6 address is found
 		 */
 		public Builder autoHost6() {
-			InetAddress addr = AddressUtils.getDefaultRouteAddress(Inet6Address.class);
+			InetAddress addr = AddressUtils.getDefaultNetworkAddress(Inet6Address.class);
 			if (addr == null)
 				throw new IllegalStateException("No available IPv6 address");
 
@@ -694,14 +694,14 @@ public record NodeConfiguration(Vertx vertx, NodeListenOptions listen, Signature
 		public Builder autoHosts() {
 			InetAddress addr4;
 			try {
-				addr4 = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+				addr4 = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 			} catch (Exception e) {
 				addr4 = null;
 			}
 
 			InetAddress addr6;
 			try {
-				addr6 = AddressUtils.getDefaultRouteAddress(Inet6Address.class);
+				addr6 = AddressUtils.getDefaultNetworkAddress(Inet6Address.class);
 			} catch (Exception e) {
 				addr6 = null;
 			}

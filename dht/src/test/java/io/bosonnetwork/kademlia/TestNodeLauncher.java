@@ -27,7 +27,7 @@ public class TestNodeLauncher {
 			Map<String, Object> map = Json.yamlMapper().readValue(s, Json.mapType());
 			// fix the host
 			if (map.containsKey("host4"))
-				map.put("host4", Objects.requireNonNull(AddressUtils.getDefaultRouteAddress(Inet4Address.class)).getHostAddress());
+				map.put("host4", Objects.requireNonNull(AddressUtils.getDefaultNetworkAddress(Inet4Address.class)).getHostAddress());
 
 			// fix the dataDir
 			map.put("dataDir", dataPath.toAbsolutePath().toString());

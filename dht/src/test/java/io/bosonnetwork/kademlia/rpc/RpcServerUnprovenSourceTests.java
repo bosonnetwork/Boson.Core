@@ -79,7 +79,7 @@ public class RpcServerUnprovenSourceTests {
 	private static final long SUPPRESSION_DURATION = 1000;
 
 	@SuppressWarnings("ConstantConditions")
-	private static final String localAddr = AddressUtils.getDefaultRouteAddress(Inet4Address.class).getHostAddress();
+	private static final String localAddr = AddressUtils.getDefaultNetworkAddress(Inet4Address.class).getHostAddress();
 
 	static class VictimNode extends BosonVerticle {
 		final Identity identity = new CryptoIdentity();

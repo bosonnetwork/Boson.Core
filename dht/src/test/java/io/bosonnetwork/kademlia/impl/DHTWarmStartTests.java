@@ -98,7 +98,7 @@ public class DHTWarmStartTests {
 	private static final int ALPHA = 3;
 	private static final int CONCURRENT_TASKS = 32;
 
-	private static final InetAddress DEFAULT_ROUTE = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+	private static final InetAddress DEFAULT_ROUTE = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 	private static final String HOST = DEFAULT_ROUTE == null ? null : DEFAULT_ROUTE.getHostAddress();
 	private static final int SERVER_PORT = 39411;
 	private static final int NODE_PORT = 39412;
