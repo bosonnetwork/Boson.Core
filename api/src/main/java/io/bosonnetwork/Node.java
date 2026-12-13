@@ -548,7 +548,9 @@ public interface Node extends Identity {
 	 * @return an {@link Optional} with the component instance, or empty if not available or not supported
 	 * @param <T> the type parameter
 	 */
-	<T> Optional<T> unwrap(Class<T> clazz);
+	default <T> Optional<T> unwrap(Class<T> clazz) {
+		return Optional.empty();
+	}
 
 	/**
 	 * Creates and initializes a new {@link Node} instance using the provided configuration.
