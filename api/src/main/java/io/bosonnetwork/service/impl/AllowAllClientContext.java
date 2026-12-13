@@ -108,14 +108,14 @@ public class AllowAllClientContext implements ClientContext {
 			public CompletableFuture<Boolean> authenticateUser(Id userId, byte @Nullable [] nonce, byte @Nullable [] signature) {
 				boolean isValid = (nonce == null && signature == null) ||
 						(nonce != null && signature != null && userId.toSignatureKey().verify(nonce, signature));
-				return CompletableFuture.completedFuture(isValid);
+				return ContextualFuture.succeededFuture(isValid);
 			}
 
 			@Override
 			public CompletableFuture<Boolean> authenticateDevice(Id userId, Id deviceId, byte @Nullable [] nonce, byte @Nullable [] signature, String address) {
 				boolean isValid = (nonce == null && signature == null) ||
 						(nonce != null && signature != null && deviceId.toSignatureKey().verify(nonce, signature));
-				return CompletableFuture.completedFuture(isValid);
+				return ContextualFuture.succeededFuture(isValid);
 			}
 		};
 	}

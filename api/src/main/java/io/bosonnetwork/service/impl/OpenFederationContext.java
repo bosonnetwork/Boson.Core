@@ -43,6 +43,7 @@ import io.bosonnetwork.service.FederationContext;
 import io.bosonnetwork.service.FederationEvent;
 import io.bosonnetwork.service.Principal;
 import io.bosonnetwork.service.Resolution;
+import io.bosonnetwork.vertx.ContextualFuture;
 import io.bosonnetwork.web.ClientProvider;
 import io.bosonnetwork.web.CwtAuth;
 import io.bosonnetwork.web.CwtAuthOptions;
@@ -90,13 +91,13 @@ public class OpenFederationContext implements FederationContext {
 	@Override
 	public CompletableFuture<Admission> admit(Id nodeId) {
 		Objects.requireNonNull(nodeId);
-		return CompletableFuture.completedFuture(OPEN);
+		return ContextualFuture.succeededFuture(OPEN);
 	}
 
 	@Override
 	public CompletableFuture<Optional<FederatedNodeDescriptor>> describe(Id nodeId) {
 		Objects.requireNonNull(nodeId);
-		return CompletableFuture.completedFuture(Optional.empty());
+		return ContextualFuture.succeededFuture(Optional.empty());
 	}
 
 	@Override

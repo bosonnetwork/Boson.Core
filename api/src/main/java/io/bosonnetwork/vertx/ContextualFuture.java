@@ -33,8 +33,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
@@ -47,7 +45,9 @@ import java.util.stream.Collectors;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.Promise;
+import io.vertx.core.Timer;
 import io.vertx.core.Vertx;
 import io.vertx.core.internal.ContextInternal;
 import io.vertx.core.internal.FutureInternal;
@@ -74,9 +74,13 @@ import org.jspecify.annotations.Nullable;
  * A cancelled dependent stage skips its action if it has yet to start. When cancellation propagates
  * from a source to a dependent stage, the dependent stage fails with a {@link CompletionException}.
  *
- * <p>Dependent stages that are not {@code Async} run on the thread that completes the future: for an
- * operation of the Vert.x runtime, typically an event loop. Callers outside Vert.x that do blocking work in
- * them should use the {@code Async} variants with their own executor.
+ * <p>Ordinary continuations run on the captured Vert.x context, including late registrations and
+ * continuations after a composition. Default async actions run unordered on that context's Vert.x
+ * worker pool unless the caller supplies an executor, and the next ordinary continuation returns to
+ * the captured context. Blocking or long-running work should use an application executor.
+ *
+ * <p>A standalone future created with no Vert.x context available uses inline completion and Java's
+ * default async executor.
  *
  * <p><strong>Note:</strong> Blocking methods like {@code get()} and {@code join()} must never be called on
  * Vert.x event loop or worker threads, as this will block the reactive runtime.
@@ -86,65 +90,101 @@ import org.jspecify.annotations.Nullable;
 
 @NullUnmarked
 public class ContextualFuture<T> extends CompletableFuture<T> implements java.util.concurrent.Future<T>, CompletionStage<T> {
-	// Completes the futures of orTimeout and completeOnTimeout. A single daemon thread that only
-	// completes futures; the dependent stages run where the future completes them, as for any completion.
-	private static final ScheduledThreadPoolExecutor delayer;
-	static {
-		delayer = new ScheduledThreadPoolExecutor(1, r -> {
-			Thread t = new Thread(r, "ContextualFuture-delayer");
-			t.setDaemon(true);
-			return t;
-		});
-		delayer.setRemoveOnCancelPolicy(true);
-	}
-
-	/**
-	 * The Vert.x Future holding this future's state: a promise this future owns, which the wrapped future
-	 * completes - so that the future can also be completed from outside, as a CompletableFuture can. Only
-	 * the obtrude methods replace it.
-	 */
+	// A pending result is always the future of a promise created here. Settled results can
+	// be shared directly, since only obtrusion can change them and that replaces the field.
 	volatile @NonNull Future<T> future;
 
 	/**
-	 * Wraps an existing Vert.x {@link Future} into a ContextualFuture.
-	 * Updates the internal state of this CompletableFuture whenever the Vert.x Future completes.
-	 *
-	 * @param source the Vert.x Future to wrap
+	 * Wraps a Vert.x result on its own context, falling back to the calling context.
+	 * @param source the Vert.x future to wrap
 	 */
-	protected ContextualFuture(@NonNull Future<T> source) {
-		Future<T> own;
-		if (source instanceof Promise<?>) {
-			// Already a promise: completing it from outside works as it is.
-			own = source;
-		} else {
-			// Anything else is completed by whatever produces it, and by nothing else. Own a promise it
-			// completes, so that complete(), cancel() and the timeouts can complete this future first; the
-			// source's result then arrives too late and is ignored. The promise is bound to the source's
-			// context, as the source is: dependent stages then run on that context, whichever thread
-			// completes the future - which is what keeps a call made on a context completing on it.
-			Promise<T> promise = promiseOn(source);
-			source.onComplete(ar -> settle(promise, ar.result(), ar.cause()));
-			own = promise.future();
-		}
-
-		this.future = own;
-		own.andThen(ar -> {
-			// update the internal state of CompletableFuture
-			if (ar.succeeded())
-				super.complete(ar.result());
-			else
-				super.completeExceptionally(ar.cause());
-		});
+	private ContextualFuture(@NonNull Future<T> source) {
+		this(source, sourceContext(source));
 	}
 
-	// A promise bound to the context of the given future, if it has one.
-	private static <T> Promise<T> promiseOn(Future<?> future) {
-		if (future instanceof FutureInternal<?> internal) {
-			ContextInternal context = internal.context();
-			if (context != null)
-				return context.promise();
+	private ContextualFuture(Future<T> source, @Nullable Context context) {
+		this.future = wrap(source, context);
+		mirror();
+	}
+
+	// Internal promises already belong to this stage. Never pass a producer's promise here.
+	private ContextualFuture(Promise<T> owned) {
+		this.future = owned.future();
+		mirror();
+	}
+
+	// Copies and minimal views can share a fixed result. Cancellation of the parent
+	// becomes a dependent failure, as it does for a pending stage.
+	private ContextualFuture(ContextualFuture<T> parent) {
+		Future<T> source = parent.future;
+		Context context = sourceContext(source);
+		if (!source.isComplete())
+			future = relay(source, promiseOn(context)).future();
+		else if (source.cause() instanceof CancellationException)
+			future = completedOn(context, null, dependentFailure(source.cause()));
+		else
+			future = onContext(source, context);
+		mirror();
+	}
+
+	// Keep JDK consumers (including static CompletableFuture combinators) in sync.
+	private void mirror() {
+		Future<T> initial = future;
+		if (initial.isComplete()) {
+			mirror(initial);
+			return;
 		}
-		return Promise.promise();
+		initial.onComplete(this::mirror);
+	}
+
+	private void mirror(AsyncResult<T> result) {
+		if (result.succeeded())
+			super.complete(result.result());
+		else
+			super.completeExceptionally(result.cause());
+	}
+
+	private static @Nullable Context contextOf(Future<?> source) {
+		return source instanceof FutureInternal<?> internal ? internal.context() : null;
+	}
+
+	private static @Nullable Context sourceContext(Future<?> source) {
+		Context context = contextOf(source);
+		return context != null ? context : Vertx.currentContext();
+	}
+
+	private static <U> Promise<U> promiseOn(@Nullable Context context) {
+		return context != null ? ((ContextInternal) context).promise() : Promise.promise();
+	}
+
+	private static <U> Future<U> completedOn(@Nullable Context context, U value, @Nullable Throwable cause) {
+		if (context == null)
+			return cause == null ? Future.succeededFuture(value) : Future.failedFuture(cause);
+		ContextInternal owner = (ContextInternal) context;
+		return cause == null ? owner.succeededFuture(value) : owner.failedFuture(cause);
+	}
+
+	private static <U> Future<U> wrap(Future<U> source, @Nullable Context context) {
+		if (source.isComplete()) {
+			if (context == null || contextOf(source) == context)
+				return source;
+			return completedOn(context, source.result(), source.cause());
+		}
+
+		// Promise.future() can be the producer itself. A timeout or cancellation must
+		// settle only the wrapper, even when both futures use the same context.
+		Promise<U> result = promiseOn(context);
+		source.onComplete(ar -> settle(result, ar.result(), ar.cause()));
+		return result.future();
+	}
+
+	// Only for relaying outcomes into another promise. A settled cache entry or race winner
+	// must not take a round trip via its loading context and be overtaken by a later result.
+	private static <U> void observe(Future<U> source, Handler<AsyncResult<U>> relay) {
+		if (source.isComplete())
+			relay.handle(source);
+		else
+			source.onComplete(relay);
 	}
 
 	// Direct cancellation stores a bare CancellationException. Stage actions relay it as a failure.
@@ -159,19 +199,15 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 			target.tryFail(cause);
 	}
 
-	private static <U> Future<U> relay(Future<U> source, Promise<U> target) {
-		source.onComplete(ar -> settle(target, ar.result(), dependentFailure(ar.cause())));
-		return target.future();
-	}
-
-	private static <U> ContextualFuture<U> dependent(Future<U> source) {
-		return of(relay(source, promiseOn(source)));
+	private static <U> Promise<U> relay(Future<U> source, Promise<U> target) {
+		observe(source, ar -> settle(target, ar.result(), dependentFailure(ar.cause())));
+		return target;
 	}
 
 	// The returned stage owns the result used to decide whether its action should run.
 	private static <U> ContextualFuture<U> dependent(Future<?> source, Function<Future<U>, Future<U>> build) {
-		Promise<U> result = promiseOn(source);
-		return of(relay(build.apply(result.future()), result));
+		Promise<U> result = promiseOn(sourceContext(source));
+		return new ContextualFuture<>(relay(build.apply(result.future()), result));
 	}
 
 	private static <U> Future<U> runContinuation(Future<U> result, @Nullable Executor executor,
@@ -181,7 +217,9 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 		if (executor == null)
 			return action.get();
 
-		Promise<U> running = Promise.promise();
+		// A bare source can acquire a context when it completes. Return from the executor
+		// to that context even when no context was available at registration time.
+		Promise<U> running = promiseOn(Vertx.currentContext());
 		executor.execute(() -> {
 			try {
 				// The executor may have queued the action before the caller cancelled its stage.
@@ -228,7 +266,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 		Objects.requireNonNull(stage, "stage");
 		if (stage instanceof ContextualFuture<?> cf)
 			return (Future<U>) cf.future;
-		return (Future<U>) Future.fromCompletionStage(stage);
+		Context caller = Vertx.currentContext();
+		return (Future<U>) (caller == null ? Future.fromCompletionStage(stage) : Future.fromCompletionStage(stage, caller));
 	}
 
 	/**
@@ -268,9 +307,9 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 		if (future instanceof ContextualFuture<?> vf)
 			return (ContextualFuture<T>) vf;
 
-		Promise<T> promise = Promise.promise();
+		Promise<T> promise = promiseOn(Vertx.currentContext());
 		future.whenComplete((value, cause) -> settle(promise, value, cause));
-		return of(promise.future());
+		return new ContextualFuture<>(promise);
 	}
 
 	/**
@@ -287,21 +326,13 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a future of the caller's context, or the same future when the caller has no context
 	 */
 	public static <T> @NonNull Future<T> onCaller(@NonNull Future<T> future) {
-		Context caller = Vertx.currentContext();
-		if (caller == null || (future instanceof FutureInternal<?> internal && internal.context() == caller))
-			return future;
+		return onContext(future, Vertx.currentContext());
+	}
 
-		// A completed future's result is fixed: hand it over at once rather than through the future's own
-		// context. Going through it, a call answered from a cache took two hops whenever the entry was
-		// loaded on another context and none otherwise, so calls made in order could finish out of order
-		// (a messaging client stored messages that way).
-		ContextInternal callerContext = (ContextInternal) caller;
-		if (future.isComplete())
-			return future.succeeded() ? callerContext.succeededFuture(future.result()) : callerContext.failedFuture(future.cause());
-
-		Promise<T> promise = callerContext.promise();
-		future.onComplete(ar -> settle(promise, ar.result(), ar.cause()));
-		return promise.future();
+	private static <U> Future<U> onContext(Future<U> source, @Nullable Context context) {
+		if (context == null || contextOf(source) == context)
+			return source;
+		return wrap(source, context);
 	}
 
 	/**
@@ -312,7 +343,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a ContextualFuture of the caller's context
 	 */
 	public static <T> @NonNull ContextualFuture<T> ofCaller(@NonNull Future<T> future) {
-		return new ContextualFuture<>(onCaller(future));
+		return ofCaller((Context) null, future);
 	}
 
 	/**
@@ -323,7 +354,38 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a ContextualFuture of the caller's context
 	 */
 	public static <T> @NonNull ContextualFuture<T> ofCaller(@NonNull Promise<T> promise) {
-		return new ContextualFuture<>(onCaller(promise.future()));
+		return ofCaller(promise.future());
+	}
+
+	/**
+	 * Answers on the caller's context when available, otherwise preserving the source's context and
+	 * falling back to {@code fallback} only when neither the caller nor the source has a Vert.x context.
+	 *
+	 * @param fallback the fallback context when neither caller nor source is bound, if available
+	 * @param source   the result of the operation
+	 * @param <T>      the result type
+	 * @return a future isolated from the producer
+	 */
+	public static <T> @NonNull ContextualFuture<T> ofCaller(@Nullable Context fallback, @NonNull Future<T> source) {
+		Context context = Vertx.currentContext();
+		if (context == null)
+			context = contextOf(source);
+		return new ContextualFuture<>(source, context != null ? context : fallback);
+	}
+
+	/**
+	 * Uses the component's runtime when neither the caller nor the source has a Vert.x context.
+	 *
+	 * @param vertx  the existing runtime of the component
+	 * @param source the result of the operation
+	 * @param <T>    the result type
+	 * @return a future bound to a Vert.x context
+	 */
+	public static <T> @NonNull ContextualFuture<T> ofCaller(@NonNull Vertx vertx, @NonNull Future<T> source) {
+		Context context = Vertx.currentContext();
+		if (context == null)
+			context = contextOf(source);
+		return new ContextualFuture<>(source, context != null ? context : vertx.getOrCreateContext());
 	}
 
 	/**
@@ -339,7 +401,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	public static <T> @NonNull Future<T> callOnContext(@NonNull Context context, @NonNull Supplier<Future<T>> work) {
 		ContextInternal own = (ContextInternal) context;
 		if (own.isRunningOnContext())
-			return work.get();
+			return onCaller(work.get());
 
 		Promise<T> promise = own.promise();
 		own.runOnContext(v -> {
@@ -369,7 +431,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 */
 	public static <T> @NonNull Future<T> callOnVertxThread(@NonNull Vertx vertx, @NonNull Supplier<Future<T>> work) {
 		if (Vertx.currentContext() != null)
-			return work.get();
+			return onCaller(work.get());
 
 		return callOnContext(vertx.getOrCreateContext(), work);
 	}
@@ -382,7 +444,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a new ContextualFuture with a failure cause
 	 */
 	public static <U> @NonNull ContextualFuture<U> failedFuture(@NonNull Throwable cause) {
-		return new ContextualFuture<>(Future.failedFuture(cause));
+		ContextInternal context = (ContextInternal) Vertx.currentContext();
+		return new ContextualFuture<>(context == null ? Future.failedFuture(cause) : context.failedFuture(cause));
 	}
 
 	/**
@@ -393,7 +456,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a new ContextualFuture with a failure cause as a String.
 	 */
 	public static <U> @NonNull ContextualFuture<U> failedFuture(@NonNull String cause) {
-		return new ContextualFuture<>(Future.failedFuture(cause));
+		ContextInternal context = (ContextInternal) Vertx.currentContext();
+		return new ContextualFuture<>(context == null ? Future.failedFuture(cause) : context.failedFuture(cause));
 	}
 
 	/**
@@ -403,7 +467,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a new ContextualFuture with a {@code null} result.
 	 */
 	public static <U> @NonNull ContextualFuture<U> succeededFuture() {
-		return new ContextualFuture<>(Future.succeededFuture());
+		return succeededFuture(null);
 	}
 
 	/**
@@ -414,88 +478,87 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @return a new ContextualFuture with the given result
 	 */
 	public static <U> @NonNull ContextualFuture<U> succeededFuture(U result) {
-		return new ContextualFuture<>(Future.succeededFuture(result));
+		return new ContextualFuture<>(completedOn(Vertx.currentContext(), result, null));
+	}
+
+	// A composite has no Vert.x context, even if all its inputs have one. A static combinator
+	// uses the calling context, then the first bound input if called from plain Java.
+	private static @Nullable Context compositeContext(List<Future<?>> inputs) {
+		Context context = Vertx.currentContext();
+		if (context != null)
+			return context;
+		return inputs.stream().map(ContextualFuture::contextOf).filter(Objects::nonNull).findFirst().orElse(null);
 	}
 
 	/**
-	 * Like {@link #either(Future)} but value-agnostic: settles on the first of the two to complete.
-	 */
-	private static @NonNull Future<Void> eitherSettled(@NonNull Future<?> a, @NonNull Future<?> b) {
-		Promise<Void> settled = Promise.promise();
-		a.onComplete(ar -> {
-			if (ar.succeeded())
-				settled.tryComplete();
-			else
-				settled.tryFail(ar.cause());
-		});
-		b.onComplete(ar -> {
-			if (ar.succeeded())
-				settled.tryComplete();
-			else
-				settled.tryFail(ar.cause());
-		});
-		return settled.future();
-	}
-
-	/**
-	 * Returns a new ContextualFuture that is completed when all the given futures complete.
+	 * Returns a new ContextualFuture that is completed when all the given futures complete,
+	 * failing if any of them failed.
 	 *
 	 * @param futures the futures to wait for
 	 * @return a new ContextualFuture that is completed when all the given futures complete
 	 */
 	public static @NonNull ContextualFuture<Void> allOf(@NonNull ContextualFuture<?>... futures) {
-		List<? extends Future<?>> vfs = Arrays.stream(futures).map(f -> f.future).collect(Collectors.toUnmodifiableList());
-		Future<Void> cf = Future.all(vfs).mapEmpty();
-		return dependent(cf);
+		return allOf(Arrays.asList(futures));
 	}
 
 	/**
-	 * Returns a new ContextualFuture that is completed when all the given futures complete.
+	 * Returns a new ContextualFuture that is completed when all the given futures complete,
+	 * failing if any of them failed.
 	 *
 	 * @param futures the collection of futures to wait for
 	 * @return a new ContextualFuture that is completed when all the given futures complete
 	 */
 	public static @NonNull ContextualFuture<Void> allOf(@NonNull Collection<ContextualFuture<?>> futures) {
-		List<? extends Future<?>> vfs = futures.stream().map(f -> f.future).collect(Collectors.toUnmodifiableList());
-		Future<Void> cf = Future.all(vfs).mapEmpty();
-		return dependent(cf);
+		List<Future<?>> inputs = futures.stream().<Future<?>>map(f -> f.future)
+				.collect(Collectors.toUnmodifiableList());
+		Promise<Void> result = promiseOn(compositeContext(inputs));
+		Future.join(inputs).onComplete(ar -> settle(result, null, dependentFailure(ar.cause())));
+		return new ContextualFuture<>(result);
 	}
 
 	/**
-	 * Returns a new ContextualFuture that is completed when any of the given futures succeed.
+	 * Returns a new ContextualFuture that is completed when any of the given futures succeed,
+	 * or fails once all of them fail.
 	 *
 	 * @param futures the futures to wait for
 	 * @return a new ContextualFuture that is completed when any of the given futures succeed
 	 */
 	public static @NonNull ContextualFuture<Void> anyOf(@NonNull ContextualFuture<?>... futures) {
-		List<? extends Future<?>> vfs = Arrays.stream(futures).map(f -> f.future).collect(Collectors.toUnmodifiableList());
-		Future<Void> cf = Future.any(vfs).mapEmpty();
-		return dependent(cf);
+		return anyOf(Arrays.asList(futures));
 	}
 
 	/**
-	 * Returns a new ContextualFuture that is completed when any of the given futures succeed.
+	 * Returns a new ContextualFuture that is completed when any of the given futures succeed,
+	 * or fails once all of them fail.
 	 *
 	 * @param futures the collection of futures to wait for
 	 * @return a new ContextualFuture that is completed when any of the given futures succeed
 	 */
 	public static @NonNull ContextualFuture<Void> anyOf(@NonNull Collection<ContextualFuture<?>> futures) {
-		List<? extends Future<?>> vfs = futures.stream().map(f -> f.future).collect(Collectors.toUnmodifiableList());
-		Future<Void> cf = Future.any(vfs).mapEmpty();
-		return dependent(cf);
+		List<Future<?>> inputs = futures.stream().<Future<?>>map(f -> f.future)
+				.collect(Collectors.toUnmodifiableList());
+		Promise<Void> result = promiseOn(compositeContext(inputs));
+		Future.any(inputs).onComplete(ar -> settle(result, null, dependentFailure(ar.cause())));
+		return new ContextualFuture<>(result);
 	}
 
 	@Override
 	public @NonNull Executor defaultExecutor() {
-		Context context = Vertx.currentContext();
-		if (context != null) {
-			return (r) -> context.executeBlocking(() -> {
-				r.run();
+		Context captured = sourceContext(future);
+		return task -> {
+			Context context = captured != null ? captured : Vertx.currentContext();
+			if (context == null) {
+				super.defaultExecutor().execute(task);
+				return;
+			}
+			// Unordered: CompletableFuture async stages have no cross-future serial ordering contract,
+			// and ordered executeBlocking would head-of-line block unrelated user stages and internal
+			// verticle blocking queues sharing the same context.
+			context.executeBlocking(() -> {
+				task.run();
 				return null;
-			});
-		} else {
-			return super.defaultExecutor();
-		}
+			}, false);
+		};
 	}
 
 	@Override
@@ -560,8 +623,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	                                                       @NonNull BiFunction<? super T, ? super U, ? extends V> fn) {
 		Future<T> source = future;
 		Future<? extends U> otherFuture = toVertxFuture(other);
-		// The behavior of Future.all is similar to CompletableFuture.thenCombine...
-		return mapStage(Future.all(source, otherFuture), null, ignored -> fn.apply(source.result(), otherFuture.result()));
+		return mapStage(onContext(Future.join(source, otherFuture), sourceContext(source)), null,
+				ignored -> fn.apply(source.result(), otherFuture.result()));
 	}
 
 	@Override
@@ -576,8 +639,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	                                                            @NonNull Executor executor) {
 		Future<T> source = future;
 		Future<? extends U> otherFuture = toVertxFuture(other);
-		return mapStage(Future.all(source, otherFuture), Objects.requireNonNull(executor),
-				ignored -> fn.apply(source.result(), otherFuture.result()));
+		return mapStage(onContext(Future.join(source, otherFuture), sourceContext(source)),
+				Objects.requireNonNull(executor), ignored -> fn.apply(source.result(), otherFuture.result()));
 	}
 
 	@Override
@@ -633,19 +696,19 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * differs from {@link Future#any} which waits for the first <em>success</em>.)
 	 */
 	private @NonNull Future<T> either(@NonNull Future<? extends T> other) {
-		Promise<T> settled = Promise.promise();
-		future.onComplete(ar -> {
-			if (ar.succeeded())
-				settled.tryComplete(ar.result());
-			else
-				settled.tryFail(ar.cause());
-		});
-		other.onComplete(ar -> {
-			if (ar.succeeded())
-				settled.tryComplete(ar.result());
-			else
-				settled.tryFail(ar.cause());
-		});
+		Future<T> source = future;
+		Promise<T> settled = promiseOn(sourceContext(source));
+		observe(source, ar -> settle(settled, ar.result(), ar.cause()));
+		if (!settled.future().isComplete())
+			observe(other, ar -> settle(settled, ar.result(), ar.cause()));
+		return settled.future();
+	}
+
+	private static Future<Void> eitherSettled(Future<?> source, Future<?> other) {
+		Promise<Void> settled = promiseOn(sourceContext(source));
+		observe(source, ar -> settle(settled, null, ar.cause()));
+		if (!settled.future().isComplete())
+			observe(other, ar -> settle(settled, null, ar.cause()));
 		return settled.future();
 	}
 
@@ -809,8 +872,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 	@Override
 	public <U> @NonNull ContextualFuture<U> newIncompleteFuture() {
-		Promise<U> promise = Promise.promise();
-		return of(promise.future());
+		return new ContextualFuture<>(promiseOn(sourceContext(future)));
 	}
 
 	@Override
@@ -909,7 +971,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 *
 	 * @param timeout the maximum time to wait
 	 * @param unit    the time unit of the timeout argument
-	 * @return the result of the future or {@code null} if the specified waiting time elapses before
+	 * @return the result of the future
+	 * @throws TimeoutException if the specified waiting time elapses before completion
 	 * @throws IllegalStateException if called on a Vert.x thread
 	 * @throws ExecutionException    if the future completed exceptionally
 	 * @throws InterruptedException  if the thread was interrupted
@@ -950,14 +1013,12 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 		throw cause instanceof CompletionException ce ? ce : new CompletionException(cause);
 	}
 
+	// Vert.x PromiseImpl.future() returns the promise itself. A settled future may instead
+	// be an immutable success or failure and must reject further completion attempts.
 	@SuppressWarnings("unchecked")
 	@Override
 	public boolean complete(T value) {
-		// The state is always a promise this future owns (see the constructor), unless an obtrude method
-		// replaced it with a completed future - which cannot be completed again. This relies on the Vert.x
-		// contract that Promise.promise().future() returns the promise itself (true on Vert.x 4.x/5.x).
-		Future<T> f = future;
-		return f instanceof Promise<?> promise && ((Promise<T>) promise).tryComplete(value);
+		return future instanceof Promise<?> promise && ((Promise<T>) promise).tryComplete(value);
 	}
 
 	@Override
@@ -984,8 +1045,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public boolean completeExceptionally(Throwable ex) {
 		Objects.requireNonNull(ex);
-		Future<T> f = future;
-		return f instanceof Promise<?> promise && promise.tryFail(ex);
+		return future instanceof Promise<?> promise && promise.tryFail(ex);
 	}
 
 	/**
@@ -1011,11 +1071,45 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	// Runs the completion after the delay unless this future completes first, in which case the timer is
 	// dropped at once rather than kept until it would have fired.
 	private ContextualFuture<T> completeAfter(long timeout, TimeUnit unit, Runnable completion) {
-		if (!future.isComplete()) {
-			ScheduledFuture<?> timer = delayer.schedule(completion, timeout, unit);
-			future.onComplete(ar -> timer.cancel(false));
+		Future<T> source = future;
+		if (source.isComplete())
+			return this;
+
+		ContextInternal context = (ContextInternal) sourceContext(source);
+		if (context != null) {
+			if (timeout <= 0) {
+				context.runOnContext(v -> completion.run());
+			} else {
+				Timer timer = context.timer(timeout, unit);
+				timer.onSuccess(v -> completion.run());
+				source.onComplete(ar -> timer.cancel());
+			}
+		} else {
+			CompletableFuture<Void> timer = new CompletableFuture<Void>().orTimeout(timeout, unit);
+			timer.exceptionallyAsync(err -> {
+				completion.run();
+				return null;
+			}, defaultExecutor());
+			source.onComplete(ar -> timer.complete(null));
 		}
 		return this;
+	}
+
+	// Existing stages and blocking waiters hold the old promise. Wake them even if the producer
+	// never finishes. New stages see the forced result on the same context.
+	@SuppressWarnings("unchecked")
+	private void obtrude(T value, @Nullable Throwable cause) {
+		Future<T> previous;
+		synchronized (this) {
+			previous = future;
+			future = completedOn(contextOf(previous), value, cause);
+			if (cause == null)
+				super.obtrudeValue(value);
+			else
+				super.obtrudeException(cause);
+		}
+		if (previous instanceof Promise<?> promise && !previous.isComplete())
+			settle((Promise<T>) promise, value, cause);
 	}
 
 	/**
@@ -1024,8 +1118,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 */
 	@Override
 	public void obtrudeValue(T value) {
-		future = Future.succeededFuture(value);
-		super.obtrudeValue(value);
+		obtrude(value, null);
 	}
 
 	/**
@@ -1035,18 +1128,17 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	@Override
 	public void obtrudeException(Throwable ex) {
 		Objects.requireNonNull(ex);
-		future = Future.failedFuture(ex);
-		super.obtrudeException(ex);
+		obtrude(null, ex);
 	}
 
 	@Override
 	public @NonNull ContextualFuture<T> copy() {
-		return dependent(future);
+		return new ContextualFuture<>(this);
 	}
 
 	@Override
 	public @NonNull CompletionStage<T> minimalCompletionStage() {
-		return new MinimalStage<>(future);
+		return new MinimalStage<>(this);
 	}
 
 	/**
@@ -1057,8 +1149,8 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * {@link CompletableFuture#minimalCompletionStage()} contract.
 	 */
 	static final class MinimalStage<T> extends ContextualFuture<T> {
-		MinimalStage(@NonNull Future<T> future) {
-			super(relay(future, promiseOn(future)));
+		MinimalStage(@NonNull ContextualFuture<T> parent) {
+			super(parent);
 		}
 
 		@Override
@@ -1096,7 +1188,6 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 			throw new UnsupportedOperationException();
 		}
 
-		/*/
 		@Override
 		public void obtrudeValue(T value) {
 			throw new UnsupportedOperationException();
@@ -1106,7 +1197,6 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 		public void obtrudeException(Throwable ex) {
 			throw new UnsupportedOperationException();
 		}
-		*/
 
 		@Override
 		public boolean isDone() {
@@ -1150,7 +1240,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 
 		@Override
 		public @NonNull CompletableFuture<T> toCompletableFuture() {
-			return dependent(future);
+			return copy();
 		}
 	}
 }

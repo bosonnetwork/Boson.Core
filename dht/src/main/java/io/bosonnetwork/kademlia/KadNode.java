@@ -449,7 +449,7 @@ public class KadNode extends BosonVerticle implements Node {
 		if (!isRunning())
 			return ContextualFuture.failedFuture(new IllegalStateException("Not started"));
 
-		Promise<Void> promise = Promise.promise();
+		Promise<Void> promise = promise();
 		runOnContext(v -> {
 			Context ctx = vertxContext;
 			String deploymentId = ctx != null ? ctx.deploymentID() : null;
@@ -459,7 +459,7 @@ public class KadNode extends BosonVerticle implements Node {
 				ctx.owner().undeploy(deploymentId).onComplete(promise);
 		});
 
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	@Override
@@ -731,7 +731,7 @@ public class KadNode extends BosonVerticle implements Node {
 		Objects.requireNonNull(bootstrapNodes, "Invalid bootstrap nodes");
 		checkRunning();
 
-		Promise<Void> promise = Promise.promise();
+		Promise<Void> promise = promise();
 
 		runOnContext(v -> {
 			if (dht4 == null || dht6 == null) {
@@ -750,7 +750,7 @@ public class KadNode extends BosonVerticle implements Node {
 			}
 		});
 
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	@Override
@@ -760,9 +760,9 @@ public class KadNode extends BosonVerticle implements Node {
 
 		final LookupOption lookupOption = option == null ? defaultLookupOption : option;
 
-		Promise<Optional<NodeInfo>> promise = Promise.promise();
+		Promise<Optional<NodeInfo>> promise = promise();
 		runOnContext(v -> doFindNode(id, lookupOption).onComplete(promise));
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	/**
@@ -825,7 +825,7 @@ public class KadNode extends BosonVerticle implements Node {
 		checkRunning();
 
 		final LookupOption lookupOption = option == null ? defaultLookupOption : option;
-		Promise<Value> promise = Promise.promise();
+		Promise<Value> promise = promise();
 
 		runOnContext(v -> {
 			EligibleValue eligible = new EligibleValue(id, expectedSequenceNumber);
@@ -899,7 +899,7 @@ public class KadNode extends BosonVerticle implements Node {
 		Objects.requireNonNull(value, "Invalid value");
 		checkRunning();
 
-		Promise<AnnounceResult> promise = Promise.promise();
+		Promise<AnnounceResult> promise = promise();
 
 		// The atomic validate-and-store, not a check followed by a separate write. The checks are the
 		// same three this method used to run inline - mutability, sequence number, ownership - but run
@@ -919,7 +919,7 @@ public class KadNode extends BosonVerticle implements Node {
 				.onComplete(promise)
 		);
 
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	/**
@@ -1019,7 +1019,7 @@ public class KadNode extends BosonVerticle implements Node {
 		final int expectedPeerCount = EligiblePeers.resolveExpectedCount(expectedCount);
 
 		final LookupOption lookupOption = option == null ? defaultLookupOption : option;
-		Promise<List<PeerInfo>> promise = Promise.promise();
+		Promise<List<PeerInfo>> promise = promise();
 
 		runOnContext(v -> {
 			EligiblePeers eligible = new EligiblePeers(id, expectedSequenceNumber, expectedPeerCount);
@@ -1048,7 +1048,7 @@ public class KadNode extends BosonVerticle implements Node {
 			}).onComplete(promise);
 		});
 
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	private Future<Void> doFindPeer(Id id, int expectedSequenceNumber, int expectedCount,
@@ -1095,7 +1095,7 @@ public class KadNode extends BosonVerticle implements Node {
 		Objects.requireNonNull(peer, "Invalid value");
 		checkRunning();
 
-		Promise<AnnounceResult> promise = Promise.promise();
+		Promise<AnnounceResult> promise = promise();
 
 		// Atomic validate-and-store, for the reasons given on storeValue above.
 		runOnContext(na -> storage.putPeer(peer, expectedSequenceNumber, persistent, true)
@@ -1108,7 +1108,7 @@ public class KadNode extends BosonVerticle implements Node {
 				.onComplete(promise)
 		);
 
-		return ContextualFuture.ofCaller(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	private Future<AnnounceResult> doAnnouncePeer(PeerInfo peer, int expectedSequenceNumber) {
@@ -1304,7 +1304,7 @@ public class KadNode extends BosonVerticle implements Node {
 		Objects.requireNonNull(listener, "listener");
 		checkRunning();
 
-		Promise<Subscription> promise = Promise.promise();
+		Promise<Subscription> promise = promise();
 		runOnContext(v -> {
 			NodeSubscriptions subs = subscriptions;
 			if (subs == null) {
@@ -1334,7 +1334,7 @@ public class KadNode extends BosonVerticle implements Node {
 			subs.subscribe(families, kind, id, knownSequenceNumber, listener).onComplete(promise);
 		});
 
-		return ContextualFuture.of(promise.future());
+		return ContextualFuture.ofCaller(promise);
 	}
 
 	@Override

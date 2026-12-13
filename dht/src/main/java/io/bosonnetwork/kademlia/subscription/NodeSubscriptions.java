@@ -30,8 +30,10 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
+import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
+import io.vertx.core.Vertx;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,6 +43,7 @@ import io.bosonnetwork.Subscription;
 import io.bosonnetwork.SubscriptionListener;
 import io.bosonnetwork.Value;
 import io.bosonnetwork.kademlia.protocol.SubscriptionKind;
+import io.bosonnetwork.vertx.ContextualFuture;
 
 /**
  * The node-level view of subscriptions: one per target however many listeners want it, across both
@@ -439,6 +442,7 @@ public class NodeSubscriptions {
 		private final Hub hub;
 		private final SubscriptionListener<Object> listener;
 		private final Promise<Subscription> ready;
+		private final Context owner = Vertx.currentContext();
 		private final Map<Long, Integer> deliveredPeers;
 		private int knownSeq;
 		private volatile boolean cancelled;
@@ -513,16 +517,16 @@ public class NodeSubscriptions {
 
 		@Override
 		public CompletableFuture<Void> cancel() {
-			CompletableFuture<Void> future = new CompletableFuture<>();
+			Promise<Void> done = Promise.promise();
 			host.runOnContext(() -> {
 				if (!cancelled) {
 					cancelled = true;
 					ready.tryFail(new CancellationException("Subscription cancelled"));
 					hub.leave(this);
 				}
-				future.complete(null);
+				done.complete();
 			});
-			return future;
+			return ContextualFuture.ofCaller(owner, done.future());
 		}
 	}
 }
