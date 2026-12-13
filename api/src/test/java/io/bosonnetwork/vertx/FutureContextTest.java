@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -36,6 +37,7 @@ import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.internal.ContextInternal;
+import io.vertx.core.internal.VertxInternal;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -245,5 +247,33 @@ public class FutureContextTest {
 			testContext.verify(() -> assertTrue(ran.get(), "the work did not run before the call returned"));
 			testContext.completeNow();
 		});
+	}
+
+	@Test
+	void inlineCallsKeepTheCallerWhenTheResultIsForeign(Vertx vertx) throws Exception {
+		var caller = ((VertxInternal) vertx).createEventLoopContext();
+		var other = ((VertxInternal) vertx).createEventLoopContext();
+		var result = new CompletableFuture<Void>();
+		caller.runOnContext(v -> {
+			Promise<String> bare = Promise.promise();
+			Promise<String> foreign = other.promise();
+			var first = ContextualFuture.callOnContext(caller, bare::future)
+					.map(value -> caller.isRunningOnContext());
+			var second = ContextualFuture.callOnVertxThread(vertx, foreign::future)
+					.map(value -> caller.isRunningOnContext());
+			Future.all(first, second).onComplete(ar -> {
+				if (ar.failed())
+					result.completeExceptionally(ar.cause());
+				else if (first.result() && second.result())
+					result.complete(null);
+				else
+					result.completeExceptionally(new AssertionError("Inline call resumed off its caller's context"));
+			});
+			other.runOnContext(x -> {
+				bare.complete("one");
+				foreign.complete("two");
+			});
+		});
+		result.get(5, TimeUnit.SECONDS);
 	}
 }

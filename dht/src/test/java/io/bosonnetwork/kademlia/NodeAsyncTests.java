@@ -75,7 +75,10 @@ public class NodeAsyncTests {
 
 	private static final Path testDir = Path.of(System.getProperty("java.io.tmpdir"), "boson", "NodeAsyncTests");
 
-	private static final InetAddress localAddr = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+	// The nodes exchange UDP packets on this host. A VPN can own the default route
+	// while dropping traffic to its own address.
+	private static final InetAddress localAddr = Optional.ofNullable(AddressUtils.getDefaultNetworkAddress(Inet4Address.class))
+			.orElseGet(() -> AddressUtils.getDefaultRouteAddress(Inet4Address.class));
 
 	private static final Vertx testingVertx =Vertx.vertx(new VertxOptions()
 			.setEventLoopPoolSize(32)
@@ -472,12 +475,19 @@ public class NodeAsyncTests {
 			}));
 			answers.add(node.findPeer(other.getId()));
 			answers.add(node.getValue(value.getId()));
+			answers.add(node.subscribeValue(value.getId(), update -> { }).thenCompose(subscription -> {
+				context.verify(() -> assertTrue(service.isRunningOnContext(), "subscribe came back on another context"));
+				return subscription.cancel().thenRun(() -> context.verify(() ->
+						assertTrue(service.isRunningOnContext(), "cancel came back on another context")));
+			}));
 
 			List<Future<Boolean>> where = answers.stream()
 					.map(answer -> Future.fromCompletionStage(answer.handle((r, e) -> service.isRunningOnContext())))
 					.toList();
 			Future.all(where).onComplete(ar -> {
 				context.verify(() -> {
+					for (CompletableFuture<?> answer : answers)
+						assertFalse(answer.isCompletedExceptionally(), "node operation failed");
 					for (int i = 0; i < where.size(); i++)
 						assertTrue(where.get(i).result(), "answer " + i + " came back on another context");
 				});

@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import io.vertx.core.Future;
+import io.vertx.core.Vertx;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -176,7 +177,9 @@ class DHTRegistry implements Registry {
 		// Answered on the caller's context: a caller that finds an entry another context is loading would
 		// otherwise carry on on the loader's thread (a registry is shared by a service's verticles). It also
 		// keeps callers from completing the future the cache shares.
-		return ContextualFuture.ofCaller(Future.fromCompletionStage(resolution));
+		Future<ResolutionResult<Card>> source = Future.fromCompletionStage(resolution);
+		Vertx runtime = node.unwrap(Vertx.class).orElse(null);
+		return runtime == null ? ContextualFuture.ofCaller(source) : ContextualFuture.ofCaller(runtime, source);
 	}
 
 	/**

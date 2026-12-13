@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import org.jspecify.annotations.Nullable;
 
 import io.bosonnetwork.crypto.CryptoException;
+import io.bosonnetwork.vertx.ContextualFuture;
 
 /**
  * Represents a Boson DHT node with full network, storage, and cryptographic capabilities.
@@ -414,7 +415,7 @@ public interface Node extends Identity {
 	 */
 	default CompletableFuture<Subscription> subscribeValue(Id id, int knownSequenceNumber,
 			SubscriptionListener<Value> listener) {
-		return CompletableFuture.failedFuture(new UnsupportedOperationException("Subscriptions not supported"));
+		return ContextualFuture.failedFuture(new UnsupportedOperationException("Subscriptions not supported"));
 	}
 
 	/**
@@ -436,7 +437,7 @@ public interface Node extends Identity {
 	 *         the second case, and the node still trying. It fails only if this node is not running.
 	 */
 	default CompletableFuture<Subscription> subscribePeer(Id id, SubscriptionListener<PeerInfo> listener) {
-		return CompletableFuture.failedFuture(new UnsupportedOperationException("Subscriptions not supported"));
+		return ContextualFuture.failedFuture(new UnsupportedOperationException("Subscriptions not supported"));
 	}
 
 	/**
