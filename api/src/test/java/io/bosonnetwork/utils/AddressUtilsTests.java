@@ -23,21 +23,24 @@
 
 package io.bosonnetwork.utils;
 
-import static org.junit.jupiter.api.Assertions.assertNull;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.net.UnknownHostException;
+import java.util.Collections;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import java.net.Inet4Address;
-import java.net.Inet6Address;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.List;
-
-import org.junit.jupiter.api.Test;
 
 public class AddressUtilsTests {
 	@Test
@@ -242,17 +245,92 @@ public class AddressUtilsTests {
 		}
 
 		// IPv6 default route
-		/*/
 		InetAddress ipv6Route = AddressUtils.getDefaultRouteAddress(Inet6Address.class);
 		if (ipv6Route != null) {
 			assertInstanceOf(Inet6Address.class, ipv6Route, "IPv6 route should be Inet6Address");
 			assertFalse(ipv6Route.isAnyLocalAddress(), "IPv6 route should not be any-local");
 		}
-		*/
 
 		// Invalid type
 		assertThrows(IllegalArgumentException.class, () -> AddressUtils.getDefaultRouteAddress(null),
 				"Unsupported type should throw IllegalArgumentException");
+	}
+
+	@Test
+	void testDefaultInterfaceFollowsRoute() throws SocketException {
+		for (var type : List.of(Inet4Address.class, Inet6Address.class)) {
+			var route = AddressUtils.getDefaultRouteAddress(type);
+			var expected = route == null ? null : NetworkInterface.getByInetAddress(route);
+			assertEquals(expected, AddressUtils.getDefaultNetworkInterface(type));
+		}
+	}
+
+	@Test
+	void testPhysicalAddressRequiresUnicastInRequestedFamily() throws UnknownHostException {
+		var ipv4 = InetAddress.getByName("192.168.1.10");
+		var ipv6 = InetAddress.getByName("fd00::10");
+		var link4 = InetAddress.getByName("169.254.1.1");
+		var link6 = InetAddress.getByName("fe80::1");
+
+		assertNull(AddressUtils.selectUnicastAddress(Inet6Address.class, null,
+				Collections.enumeration(List.of(ipv4, link6))));
+		assertNull(AddressUtils.selectUnicastAddress(Inet4Address.class, null,
+				Collections.enumeration(List.of(ipv6, link4))));
+		assertEquals(ipv6, AddressUtils.selectUnicastAddress(Inet6Address.class, link6,
+				Collections.enumeration(List.of(link6, ipv4, ipv6))));
+		assertEquals(ipv4, AddressUtils.selectUnicastAddress(Inet4Address.class, null,
+				Collections.enumeration(List.of(link4, ipv6, ipv4))));
+	}
+
+	@Test
+	void testPhysicalAddressPrefersPresentRouteAndFallsBackWhenItDisappears() throws UnknownHostException {
+		var first = InetAddress.getByName("192.168.1.10");
+		var route = InetAddress.getByName("192.168.1.11");
+		var other = InetAddress.getByName("192.168.1.12");
+
+		assertEquals(route, AddressUtils.selectUnicastAddress(Inet4Address.class, route,
+				Collections.enumeration(List.of(first, route))));
+		assertEquals(first, AddressUtils.selectUnicastAddress(Inet4Address.class, route,
+				Collections.enumeration(List.of(first, other))));
+		assertNull(AddressUtils.selectUnicastAddress(Inet4Address.class, route, Collections.emptyEnumeration()));
+	}
+
+	@Test
+	void testHiddenHardwareAddressAndVirtualAdapters() {
+		assertFalse(AddressUtils.isVirtualAdapter("wlan0", null, null));
+		assertFalse(AddressUtils.isVirtualAdapter("en0", "Wi-Fi", new byte[]{2, 0, 0, 0, 0, 0}));
+		assertTrue(AddressUtils.isVirtualAdapter("utun7", null, null));
+		assertTrue(AddressUtils.isVirtualAdapter("eth0", "Example VPN", null));
+		assertTrue(AddressUtils.isVirtualAdapter("eth0", null, new byte[]{0, 0x0c, 0x29, 1, 2, 3}));
+	}
+
+	@Test
+	void testPhysicalInterfaceAndAddressSelection() {
+		var interfaces = AddressUtils.getPhysicalInterfaces();
+		for (var nif : interfaces)
+			assertTrue(nif.inetAddresses().anyMatch(AddressUtils::isAnyUnicast));
+
+		for (var type : List.of(Inet4Address.class, Inet6Address.class)) {
+			var address = AddressUtils.getDefaultNetworkAddress(type);
+			var nif = AddressUtils.getDefaultPhysicalInterface(type);
+			if (address == null) {
+				assertNull(nif);
+				assertFalse(interfaces.stream().flatMap(NetworkInterface::inetAddresses)
+						.filter(type::isInstance).anyMatch(AddressUtils::isAnyUnicast));
+			} else {
+				assertTrue(type.isInstance(address));
+				assertTrue(AddressUtils.isAnyUnicast(address));
+				assertTrue(interfaces.contains(nif));
+				assertTrue(nif.inetAddresses().anyMatch(address::equals));
+			}
+		}
+	}
+
+	@Test
+	void testUnsupportedAddressFamily() {
+		assertThrows(IllegalArgumentException.class, () -> AddressUtils.getDefaultNetworkInterface(InetAddress.class));
+		assertThrows(IllegalArgumentException.class, () -> AddressUtils.getDefaultPhysicalInterface(InetAddress.class));
+		assertThrows(IllegalArgumentException.class, () -> AddressUtils.getDefaultNetworkAddress(InetAddress.class));
 	}
 
 	@Test

@@ -33,13 +33,15 @@ import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Stream;
 
-import org.jspecify.annotations.Nullable;
-
 import io.vertx.core.net.SocketAddress;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Utility class for manipulating IP addresses, supporting both IPv4 and IPv6.
@@ -670,14 +672,15 @@ public final class AddressUtils {
 	}
 
 	/**
-	 * Retrieves the default network interface associated with the specified address type.
-	 * The default network interface is determined by resolving the default routing
-	 * address for the provided address type.
+	 * Retrieves the interface for {@link #getDefaultRouteAddress(Class)}, including
+	 * VPNs and virtual adapters. Use {@link #getDefaultPhysicalInterface(Class)}
+	 * to select a likely physical interface instead.
 	 *
 	 * @param type the address class (Inet4Address or Inet6Address) used to determine
 	 *             the default network interface.
 	 * @return the default {@code NetworkInterface} for the specified address type,
 	 * or {@code null} if no default interface is found.
+	 * @throws IllegalArgumentException if the type is not supported
 	 * @throws RuntimeException if there is an error retrieving the network interface.
 	 */
 	public static @Nullable NetworkInterface getDefaultNetworkInterface(Class<? extends InetAddress> type) {
@@ -690,6 +693,66 @@ public final class AddressUtils {
 		} catch (SocketException e) {
 			throw new RuntimeException("Failed to get default network interface", e);
 		}
+	}
+
+	/**
+	 * Selects a unicast address on a likely physical interface. Prefers the default
+	 * route address if it qualifies, otherwise uses the first eligible address in
+	 * system enumeration order, even when there is no default route.
+	 *
+	 * @param type {@link Inet4Address} or {@link Inet6Address}
+	 * @return an address of the requested family, or {@code null} if none qualifies
+	 * @throws IllegalArgumentException if the type is not supported
+	 * @see #getPhysicalInterfaces()
+	 */
+	public static @Nullable InetAddress getDefaultNetworkAddress(Class<? extends InetAddress> type) {
+		PhysicalAddress selected = selectPhysicalAddress(type);
+		return selected == null ? null : selected.address();
+	}
+
+	/**
+	 * Selects an interface using the same criteria as {@link #getDefaultNetworkAddress(Class)}.
+	 *
+	 * @param type {@link Inet4Address} or {@link Inet6Address}
+	 * @return a likely physical interface with a usable address of the requested
+	 *         family, or {@code null} if none qualifies
+	 * @throws IllegalArgumentException if the type is not supported
+	 */
+	public static @Nullable NetworkInterface getDefaultPhysicalInterface(Class<? extends InetAddress> type) {
+		PhysicalAddress selected = selectPhysicalAddress(type);
+		return selected == null ? null : selected.networkInterface();
+	}
+
+	private record PhysicalAddress(NetworkInterface networkInterface, InetAddress address) {}
+
+	private static @Nullable PhysicalAddress selectPhysicalAddress(Class<? extends InetAddress> type) {
+		InetAddress route = getDefaultRouteAddress(type);
+		PhysicalAddress fallback = null;
+		for (NetworkInterface nif : physicalCandidates()) {
+			InetAddress address = selectUnicastAddress(type, route, nif.getInetAddresses());
+			if (address == null)
+				continue;
+			if (route == null || address.equals(route))
+				return new PhysicalAddress(nif, address);
+			if (fallback == null)
+				fallback = new PhysicalAddress(nif, address);
+		}
+		return fallback;
+	}
+
+	static @Nullable InetAddress selectUnicastAddress(Class<? extends InetAddress> type,
+			@Nullable InetAddress preferred, Enumeration<InetAddress> addresses) {
+		InetAddress first = null;
+		while (addresses.hasMoreElements()) {
+			InetAddress address = addresses.nextElement();
+			if (!type.isInstance(address) || !isAnyUnicast(address))
+				continue;
+			if (preferred == null || address.equals(preferred))
+				return address;
+			if (first == null)
+				first = address;
+		}
+		return first;
 	}
 
 	/**
@@ -707,6 +770,82 @@ public final class AddressUtils {
 		} catch (SocketException e) {
 			throw new RuntimeException("Failed to get network interface: " + name, e);
 		}
+	}
+
+	// Common prefixes for VPNs, VMs, and containers across macOS, Linux, and Windows
+	private static final List<String> VIRTUAL_PREFIXES = List.of(
+			"tun", "tap", "utun", "ppp", "wg",
+			"vmnet", "vboxnet", "veth", "docker",
+			"br-", "virbr", "awdl", "llw", "bridge"
+	);
+
+	// Known Organizationally Unique Identifiers (OUIs) for virtual MACs
+	private static final Set<String> VIRTUAL_MAC_PREFIXES = Set.of(
+			"00:05:69", "00:0C:29", "00:1C:14", "00:50:56",	// VMware
+			"08:00:27", // VirtualBox
+			"00:15:5D", // Hyper-V
+			"00:1C:42"  // Parallels
+	);
+
+	/**
+	 * Lists active, likely physical interfaces with at least one
+	 * {@linkplain #isAnyUnicast(InetAddress) usable unicast address}.
+	 * Interface flags, names and known virtual MAC prefixes are heuristics.
+	 * A hidden hardware address (common on Android) is allowed. Interfaces
+	 * that disappear or cannot be inspected are skipped.
+	 *
+	 * @return matching interfaces in system enumeration order, possibly empty
+	 */
+	public static List<NetworkInterface> getPhysicalInterfaces() {
+		List<NetworkInterface> candidates = physicalCandidates();
+		candidates.removeIf(nif -> selectUnicastAddress(InetAddress.class, null, nif.getInetAddresses()) == null);
+		return candidates;
+	}
+
+	private static List<NetworkInterface> physicalCandidates() {
+		List<NetworkInterface> candidates = new ArrayList<>();
+		try {
+			Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+			while (interfaces != null && interfaces.hasMoreElements()) {
+				NetworkInterface nif = interfaces.nextElement();
+				if (isPhysicalInterface(nif))
+					candidates.add(nif);
+			}
+		} catch (SocketException e) {
+			// As in getAllAddresses(), enumeration can fail while offline.
+		}
+		return candidates;
+	}
+
+	private static boolean isPhysicalInterface(NetworkInterface nif) {
+		try {
+			if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint() || nif.isVirtual())
+				return false;
+			return !isVirtualAdapter(nif.getName(), nif.getDisplayName(), nif.getHardwareAddress());
+		} catch (SocketException e) {
+			// An interface can disappear between enumeration and inspection.
+			return false;
+		}
+	}
+
+	static boolean isVirtualAdapter(String name, @Nullable String displayName, byte @Nullable [] mac) {
+		String lowerName = name.toLowerCase(Locale.ROOT);
+		for (String prefix : VIRTUAL_PREFIXES) {
+			if (lowerName.startsWith(prefix))
+				return true;
+		}
+
+		if (displayName != null) {
+			String display = displayName.toLowerCase(Locale.ROOT);
+			if (display.contains("vmware") || display.contains("virtualbox") || display.contains("hyper-v") ||
+					display.contains("vpn") || display.contains("tunnel") || display.contains("pseudo"))
+				return true;
+		}
+
+		if (mac == null || mac.length != 6)
+			return false;
+		String oui = String.format(Locale.ROOT, "%02X:%02X:%02X", mac[0], mac[1], mac[2]);
+		return VIRTUAL_MAC_PREFIXES.contains(oui);
 	}
 
 	/**
