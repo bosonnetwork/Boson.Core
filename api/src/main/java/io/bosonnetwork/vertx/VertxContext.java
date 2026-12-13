@@ -61,6 +61,10 @@ import org.jspecify.annotations.Nullable;
  *       always return a Vert.x {@link Future} bound to <em>this</em> context for internal
  *       composition. Public client boundaries should wrap the result with
  *       {@link ContextualFuture#ofCaller(Future)} so callers resume on their own context.</li>
+ *   <li>For stateless operations that only need to move off non-Vert.x threads (for example to
+ *       avoid blocking DNS lookups on Android's main thread) while preserving the caller's existing
+ *       context when already on {@link Vertx}, use the static
+ *       {@link #onVertxThread(Vertx, Callable)} helper.</li>
  * </ul>
  */
 public final class VertxContext {
@@ -135,6 +139,67 @@ public final class VertxContext {
 			return new VertxContext(internal);
 		}
 		return ofNew(vertx);
+	}
+
+	/**
+	 * Runs asynchronous work on a Vert.x thread of {@code vertx}: synchronously inline when the
+	 * calling thread already runs on a {@link Context} belonging to {@code vertx}, or dispatched
+	 * onto an event-loop context of {@code vertx} otherwise.
+	 *
+	 * <p>Vert.x 5.1 resolves a request's host on the thread that issues the request. When the JDK
+	 * resolver is used (for example under {@code vertx.disableDnsResolver} on Android), that lookup
+	 * blocks and Android's main thread rejects it with {@code NetworkOnMainThreadException}. Running
+	 * stateless operations through this method moves off non-Vert.x threads onto an event loop while
+	 * preserving the caller's existing context (including duplicated or worker contexts) when already
+	 * on {@code vertx}.
+	 *
+	 * <p>The returned {@link Future} completes on the caller's {@link Context} when the caller has
+	 * one (even when {@code work} returns a bare or foreign-context future, or when the caller runs
+	 * on a different {@link Vertx} instance), or on the event-loop context that ran {@code work} when
+	 * called from a non-Vert.x thread. Any synchronous exception thrown by {@code work} or a
+	 * {@code null} return value is translated into a failed future.
+	 *
+	 * @param vertx the Vert.x runtime that should execute {@code work}
+	 * @param work  the asynchronous work to run on a Vert.x thread
+	 * @param <T>   the result type
+	 * @return a future carrying the outcome of {@code work}, completed on the caller's context when
+	 *         available or on {@code vertx}'s event-loop context otherwise
+	 * @throws NullPointerException     if {@code vertx} or {@code work} is {@code null}
+	 * @throws IllegalArgumentException if {@code vertx} is not a supported {@link Vertx} implementation
+	 */
+	public static <T extends @Nullable Object> Future<T> onVertxThread(Vertx vertx, Callable<Future<T>> work) {
+		Objects.requireNonNull(vertx, "vertx");
+		Objects.requireNonNull(work, "work");
+		Context current = Vertx.currentContext();
+		if (current instanceof ContextInternal caller && caller.owner() == vertx) {
+			try {
+				Future<T> result = Objects.requireNonNull(work.call(), "work returned null");
+				return ContextualFuture.onCaller(result);
+			} catch (Throwable t) {
+				return caller.failedFuture(t);
+			}
+		}
+		if (!(vertx instanceof VertxInternal internal)) {
+			throw new IllegalArgumentException("Unsupported Vert.x implementation: " + vertx.getClass().getName());
+		}
+		ContextInternal target = internal.createEventLoopContext();
+		Promise<T> promise = target.promise();
+		target.runOnContext(v -> {
+			try {
+				Future<T> result = Objects.requireNonNull(work.call(), "work returned null");
+				result.onComplete(ar -> {
+					if (ar.succeeded()) {
+						promise.tryComplete(ar.result());
+					} else {
+						Throwable cause = ar.cause();
+						promise.tryFail(cause != null ? cause : new RuntimeException("Operation failed"));
+					}
+				});
+			} catch (Throwable t) {
+				promise.tryFail(t);
+			}
+		});
+		return ContextualFuture.onCaller(promise.future());
 	}
 
 	/**

@@ -212,6 +212,7 @@ public class FutureContextTest {
 
 	@Test
 	@Timeout(value = 30, unit = TimeUnit.SECONDS)
+	@SuppressWarnings("deprecation")
 	void testCallOnVertxThreadMovesWorkOffAPlainThread(Vertx vertx, VertxTestContext testContext) {
 		// Called from a thread that is not Vert.x's (the test's own, standing in for Android's main
 		// thread): the work starts on an event loop, and the answer comes back on that context.
@@ -233,6 +234,7 @@ public class FutureContextTest {
 
 	@Test
 	@Timeout(value = 30, unit = TimeUnit.SECONDS)
+	@SuppressWarnings("deprecation")
 	void testCallOnVertxThreadRunsAtOnceOnAVertxThread(Vertx vertx, VertxTestContext testContext) {
 		// Already on a Vert.x thread: the work runs right there, before the call returns.
 		Context context = vertx.getOrCreateContext();
@@ -250,6 +252,7 @@ public class FutureContextTest {
 	}
 
 	@Test
+	@SuppressWarnings("deprecation")
 	void inlineCallsKeepTheCallerWhenTheResultIsForeign(Vertx vertx) throws Exception {
 		var caller = ((VertxInternal) vertx).createEventLoopContext();
 		var other = ((VertxInternal) vertx).createEventLoopContext();

@@ -25,6 +25,7 @@ package io.bosonnetwork.vertx;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -47,6 +48,7 @@ import io.vertx.core.Timer;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.internal.ContextInternal;
+import io.vertx.core.internal.FutureInternal;
 import io.vertx.core.internal.VertxInternal;
 import io.vertx.junit5.VertxExtension;
 import org.junit.jupiter.api.Test;
@@ -450,5 +452,151 @@ public class VertxContextTest {
 		}).toCompletionStage().toCompletableFuture();
 		ExecutionException ex = assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS));
 		assertTrue(ex.getCause() instanceof IllegalStateException);
+	}
+
+	@Test
+	void testOnVertxThreadMovesPlainThreadOntoEventLoop(Vertx vertx) throws Exception {
+		Thread callerThread = Thread.currentThread();
+		var ranCtx = new CompletableFuture<Context>();
+		var completionCtx = new CompletableFuture<Context>();
+		var value = new CompletableFuture<String>();
+
+		VertxContext.onVertxThread(vertx, () -> {
+			Context current = Vertx.currentContext();
+			assertNotNull(current);
+			assertTrue(Context.isOnEventLoopThread());
+			assertSame(vertx, current.owner());
+			assertNotSame(callerThread, Thread.currentThread());
+			ranCtx.complete(current);
+			return Future.succeededFuture("ok");
+		}).onComplete(ar -> {
+			completionCtx.complete(Vertx.currentContext());
+			if (ar.succeeded()) {
+				value.complete(ar.result());
+			} else {
+				value.completeExceptionally(ar.cause());
+			}
+		});
+
+		assertEquals("ok", value.get(5, TimeUnit.SECONDS));
+		assertSame(ranCtx.get(5, TimeUnit.SECONDS), completionCtx.get(5, TimeUnit.SECONDS));
+
+		// Synchronous exception and null return off-thread translate to failed futures.
+		var syncErr = VertxContext.<String>onVertxThread(vertx, () -> {
+			throw new IllegalStateException("off-thread-boom");
+		}).toCompletionStage().toCompletableFuture();
+		ExecutionException ex1 = assertThrows(ExecutionException.class, () -> syncErr.get(5, TimeUnit.SECONDS));
+		assertTrue(ex1.getCause() instanceof IllegalStateException);
+
+		var nullRes = VertxContext.<String>onVertxThread(vertx, () -> null)
+				.toCompletionStage().toCompletableFuture();
+		ExecutionException ex2 = assertThrows(ExecutionException.class, () -> nullRes.get(5, TimeUnit.SECONDS));
+		assertTrue(ex2.getCause() instanceof NullPointerException);
+	}
+
+	@Test
+	void testOnVertxThreadRunsInlineOnSameVertxAndPreservesContext(Vertx vertx) throws Exception {
+		ContextInternal root = ((VertxInternal) vertx).createEventLoopContext();
+		ContextInternal other = ((VertxInternal) vertx).createEventLoopContext();
+		ContextInternal dup = root.duplicate();
+
+		// On a root event-loop context of the same Vertx: inline execution + foreign/bare normalization + error translation.
+		var rootCheck = new CompletableFuture<Void>();
+		root.runOnContext(v -> {
+			var ranInline = new AtomicBoolean();
+			Thread caller = Thread.currentThread();
+			Promise<String> foreign = other.promise();
+			Promise<String> bare = Promise.promise();
+
+			Future<String> foreignRes = VertxContext.onVertxThread(vertx, () -> {
+				assertSame(caller, Thread.currentThread());
+				assertSame(root, Vertx.currentContext());
+				ranInline.set(true);
+				return foreign.future();
+			});
+			assertTrue(ranInline.get());
+
+			Future<String> bareRes = VertxContext.onVertxThread(vertx, bare::future);
+			Future<String> syncFail = VertxContext.onVertxThread(vertx, () -> {
+				throw new IllegalArgumentException("inline-boom");
+			});
+			Future<String> nullFail = VertxContext.onVertxThread(vertx, () -> null);
+
+			assertSame(root, ((FutureInternal<?>) foreignRes).context());
+			assertSame(root, ((FutureInternal<?>) bareRes).context());
+			assertSame(root, ((FutureInternal<?>) syncFail).context());
+			assertSame(root, ((FutureInternal<?>) nullFail).context());
+			assertTrue(syncFail.failed() && syncFail.cause() instanceof IllegalArgumentException);
+			assertTrue(nullFail.failed() && nullFail.cause() instanceof NullPointerException);
+
+			Future.all(
+					foreignRes.map(s -> s + ":" + (Vertx.currentContext() == root)),
+					bareRes.map(s -> s + ":" + (Vertx.currentContext() == root))
+			).onComplete(ar -> {
+				if (ar.failed()) {
+					rootCheck.completeExceptionally(ar.cause());
+				} else if ("f:true".equals(ar.result().resultAt(0)) && "b:true".equals(ar.result().resultAt(1))) {
+					rootCheck.complete(null);
+				} else {
+					rootCheck.completeExceptionally(new AssertionError("Unexpected results: " + ar.result().list()));
+				}
+			});
+
+			other.runOnContext(x -> {
+				foreign.complete("f");
+				bare.complete("b");
+			});
+		});
+		rootCheck.get(5, TimeUnit.SECONDS);
+
+		// On a DuplicatedContext of the same Vertx: runs inline and preserves the DuplicatedContext.
+		var dupCheck = new CompletableFuture<Context>();
+		dup.runOnContext(v -> {
+			var ranInline = new AtomicBoolean();
+			VertxContext.onVertxThread(vertx, () -> {
+				ranInline.set(true);
+				assertSame(dup, Vertx.currentContext());
+				return Future.succeededFuture("dup-ok");
+			}).onComplete(ar -> {
+				if (ar.succeeded() && ranInline.get()) {
+					dupCheck.complete(Vertx.currentContext());
+				} else {
+					dupCheck.completeExceptionally(ar.failed() ? ar.cause() : new AssertionError("Did not run inline"));
+				}
+			});
+		});
+		assertSame(dup, dupCheck.get(5, TimeUnit.SECONDS));
+	}
+
+	@Test
+	void testOnVertxThreadDispatchesAcrossForeignVertxInstances(Vertx vertx1) throws Exception {
+		Vertx vertx2 = Vertx.vertx();
+		try {
+			ContextInternal caller = ((VertxInternal) vertx1).createEventLoopContext();
+			var workCtx = new CompletableFuture<Context>();
+			var resumeCtx = new CompletableFuture<Context>();
+			var result = new CompletableFuture<String>();
+
+			caller.runOnContext(v -> VertxContext.onVertxThread(vertx2, () -> {
+				workCtx.complete(Vertx.currentContext());
+				return Future.succeededFuture("cross-vertx");
+			}).onComplete(ar -> {
+				resumeCtx.complete(Vertx.currentContext());
+				if (ar.succeeded()) {
+					result.complete(ar.result());
+				} else {
+					result.completeExceptionally(ar.cause());
+				}
+			}));
+
+			assertEquals("cross-vertx", result.get(5, TimeUnit.SECONDS));
+			Context ranOn = workCtx.get(5, TimeUnit.SECONDS);
+			assertNotNull(ranOn);
+			assertSame(vertx2, ranOn.owner());
+			assertTrue(ranOn.isEventLoopContext());
+			assertSame(caller, resumeCtx.get(5, TimeUnit.SECONDS));
+		} finally {
+			vertx2.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+		}
 	}
 }
