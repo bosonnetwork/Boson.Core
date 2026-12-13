@@ -26,6 +26,9 @@
  *   <li>{@link io.bosonnetwork.vertx.BosonVerticle} - an abstract verticle base that hides the
  *       Vert.x 4.x/5.x {@code Verticle}/{@code Deployable} API differences behind
  *       {@code deploy()}/{@code undeploy()};</li>
+ *   <li>{@link io.bosonnetwork.vertx.VertxContext} - a composable Vert.x event-loop context helper
+ *       for confining internal component state, promises, futures, and timers to one event loop
+ *       without extending {@code BosonVerticle};</li>
  *   <li>{@link io.bosonnetwork.vertx.ContextualFuture} - a {@link java.util.concurrent.CompletableFuture}
  *       compatible wrapper around a Vert.x {@code Future}, bridging the reactive and
  *       {@code CompletionStage} programming models;</li>
