@@ -85,7 +85,7 @@ public class DHTBootstrapServersTests {
 	// concerned and so never reaches a routing table - which would cost this test its second assertion.
 	// Null on a host with no default route, which setUp turns into a skip rather than an
 	// ExceptionInInitializerError that takes the whole class down.
-	private static final InetAddress DEFAULT_ROUTE = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+	private static final InetAddress DEFAULT_ROUTE = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 	private static final String HOST = DEFAULT_ROUTE == null ? null : DEFAULT_ROUTE.getHostAddress();
 	private static final int SERVER_PORT = 39401;
 	private static final int NODE_PORT = 39402;

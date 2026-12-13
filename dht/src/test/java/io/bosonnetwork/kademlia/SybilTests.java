@@ -61,7 +61,7 @@ public class SybilTests {
 	private KadNode target;
 	private NodeInfo targetInfo;
 
-	private static final InetAddress localAddr = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+	private static final InetAddress localAddr = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 
 	@BeforeEach
 	void setUp() throws Exception {

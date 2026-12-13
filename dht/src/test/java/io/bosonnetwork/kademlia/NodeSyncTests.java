@@ -1,12 +1,6 @@
 package io.bosonnetwork.kademlia;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
+import net.datafaker.Faker;
 
 import java.io.File;
 import java.io.PrintStream;
@@ -22,6 +16,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -30,8 +25,6 @@ import java.util.stream.Collectors;
 
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
-import net.datafaker.Faker;
-
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -53,6 +46,14 @@ import io.bosonnetwork.crypto.Signature.KeyPair;
 import io.bosonnetwork.utils.AddressUtils;
 import io.bosonnetwork.utils.FileUtils;
 import io.bosonnetwork.vertx.ContextualFuture;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class NodeSyncTests {
 	private static Vertx vertx;
@@ -155,7 +156,8 @@ public class NodeSyncTests {
 	@BeforeAll
 	@Timeout(value = TEST_NODES + 1, unit = TimeUnit.MINUTES)
 	static void setup() throws Exception {
-		localAddr = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+		localAddr = Optional.ofNullable(AddressUtils.getDefaultNetworkAddress(Inet4Address.class))
+				.orElseGet(() -> AddressUtils.getDefaultRouteAddress(Inet4Address.class));
 
 		if (localAddr == null)
 			fail("No eligible address to run the test.");

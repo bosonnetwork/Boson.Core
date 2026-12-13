@@ -1,25 +1,24 @@
 package io.bosonnetwork.kademlia;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.nio.file.Path;
 
 import io.vertx.core.Vertx;
-
 import org.junit.jupiter.api.Test;
 
 import io.bosonnetwork.NodeConfiguration;
 import io.bosonnetwork.utils.AddressUtils;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class TestNodeWithHostOrInterface {
 	private static final Path testDir = Path.of(System.getProperty("java.io.tmpdir"), "boson", "NodeTests");
 
 	@Test
 	void testNodeOnHost() {
-		String address = AddressUtils.getDefaultRouteAddress(Inet4Address.class).getHostAddress();
+		String address = AddressUtils.getDefaultNetworkAddress(Inet4Address.class).getHostAddress();
 
 		System.out.printf("Address: %s%n", address);
 

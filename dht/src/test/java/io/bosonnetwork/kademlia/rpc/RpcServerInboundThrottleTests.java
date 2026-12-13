@@ -76,7 +76,7 @@ public class RpcServerInboundThrottleTests {
 	private static final int OUTBOUND_BURST = RpcServer.OUTBOUND_BURST_CAPACITY;
 
 	@SuppressWarnings("ConstantConditions")
-	private static final InetAddress localInetAddr = AddressUtils.getDefaultRouteAddress(Inet4Address.class);
+	private static final InetAddress localInetAddr = AddressUtils.getDefaultNetworkAddress(Inet4Address.class);
 	@SuppressWarnings("ConstantConditions")
 	private static final String localAddr = localInetAddr.getHostAddress();
 
