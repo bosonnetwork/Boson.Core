@@ -178,6 +178,9 @@ class DHTRegistry implements Registry {
 		// otherwise carry on on the loader's thread (a registry is shared by a service's verticles). It also
 		// keeps callers from completing the future the cache shares.
 		Future<ResolutionResult<Card>> source = Future.fromCompletionStage(resolution);
+		if (Vertx.currentContext() != null)
+			return ContextualFuture.ofCaller(source);
+
 		Vertx runtime = node.unwrap(Vertx.class).orElse(null);
 		return runtime == null ? ContextualFuture.ofCaller(source) : ContextualFuture.ofCaller(runtime, source);
 	}
