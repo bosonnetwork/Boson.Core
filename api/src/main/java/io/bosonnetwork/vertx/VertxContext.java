@@ -36,6 +36,8 @@ import io.vertx.core.Vertx;
 import io.vertx.core.internal.ContextInternal;
 import io.vertx.core.internal.FutureInternal;
 import io.vertx.core.internal.VertxInternal;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -167,7 +169,12 @@ public final class VertxContext {
 	 * @throws NullPointerException     if {@code vertx} or {@code work} is {@code null}
 	 * @throws IllegalArgumentException if {@code vertx} is not a supported {@link Vertx} implementation
 	 */
-	public static <T extends @Nullable Object> Future<T> onVertxThread(Vertx vertx, Callable<Future<T>> work) {
+	// Annotated @NullUnmarked on generic bridge methods (with explicit @NonNull on non-type-variable
+	// parameters/returns) so downstream @NullMarked modules compiled under JDK 17 + NullAway can
+	// instantiate T with @Nullable types (JDK-8225377 drops METHOD_TYPE_PARAMETER_BOUND annotations
+	// when reading bytecode from another module).
+	@NullUnmarked
+	public static <T> @NonNull Future<T> onVertxThread(@NonNull Vertx vertx, @NonNull Callable<Future<T>> work) {
 		Objects.requireNonNull(vertx, "vertx");
 		Objects.requireNonNull(work, "work");
 		Context current = Vertx.currentContext();
@@ -240,7 +247,8 @@ public final class VertxContext {
 	 * @param <T> the promise result type
 	 * @return a context-bound promise
 	 */
-	public <T extends @Nullable Object> Promise<T> promise() {
+	@NullUnmarked
+	public <T> @NonNull Promise<T> promise() {
 		return context.promise();
 	}
 
@@ -260,7 +268,8 @@ public final class VertxContext {
 	 * @param <T>    the result type
 	 * @return a succeeded future bound to this context
 	 */
-	public <T extends @Nullable Object> Future<T> succeededFuture(T result) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> succeededFuture(T result) {
 		return context.succeededFuture(result);
 	}
 
@@ -271,7 +280,8 @@ public final class VertxContext {
 	 * @param <T>   the result type
 	 * @return a failed future bound to this context
 	 */
-	public <T extends @Nullable Object> Future<T> failedFuture(Throwable cause) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> failedFuture(@NonNull Throwable cause) {
 		Objects.requireNonNull(cause, "cause");
 		return context.failedFuture(cause);
 	}
@@ -283,7 +293,8 @@ public final class VertxContext {
 	 * @param <T>     the result type
 	 * @return a failed future bound to this context
 	 */
-	public <T extends @Nullable Object> Future<T> failedFuture(String message) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> failedFuture(@NonNull String message) {
 		Objects.requireNonNull(message, "message");
 		return context.failedFuture(message);
 	}
@@ -300,8 +311,14 @@ public final class VertxContext {
 	 * @param <T>    the result type
 	 * @return a future bound to this context
 	 */
-	public <T extends @Nullable Object> Future<T> onContext(Future<T> future) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> onContext(@NonNull Future<T> future) {
 		Objects.requireNonNull(future, "future");
+		return onContext(context, future);
+	}
+
+	@NullUnmarked
+	private static <T> @NonNull Future<T> onContext(ContextInternal context, @NonNull Future<T> future) {
 		if (future instanceof FutureInternal<?> internal && internal.context() == context) {
 			return future;
 		}
@@ -332,8 +349,9 @@ public final class VertxContext {
 	 * @param <T>   the result type
 	 * @return a future bound to this context
 	 */
+	@NullUnmarked
 	@SuppressWarnings("unchecked")
-	public <T extends @Nullable Object> Future<T> toFuture(CompletionStage<? extends T> stage) {
+	public <T> @NonNull Future<T> toFuture(@NonNull CompletionStage<? extends T> stage) {
 		Objects.requireNonNull(stage, "stage");
 		if (stage instanceof ContextualFuture<?> cf) {
 			return onContext((Future<T>) cf.future);
@@ -387,12 +405,45 @@ public final class VertxContext {
 	 * @param <T>  the result type
 	 * @return a future bound to this context carrying the outcome of {@code work}
 	 */
-	public <T extends @Nullable Object> Future<T> call(Callable<Future<T>> work) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> call(@NonNull Callable<Future<T>> work) {
 		Objects.requireNonNull(work, "work");
+		return call(context, work);
+	}
+
+	/**
+	 * Invokes {@code work} on the given Vert.x {@code context} (inline when the current thread is
+	 * already executing on {@code context}, or enqueued onto {@code context} otherwise) and returns
+	 * a {@link Future} bound to {@code context}.
+	 *
+	 * <p>Any synchronous exception thrown by {@code work} (or a {@code null} return value) is
+	 * translated into a failed future bound to {@code context}. If the caller must resume on its
+	 * own context instead of {@code context}, wrap the returned future with
+	 * {@link ContextualFuture#onCaller(Future)} or {@link ContextualFuture#ofCaller(Future)}.
+	 *
+	 * @param context the target Vert.x context that should execute {@code work}
+	 * @param work    the asynchronous work to start on {@code context}
+	 * @param <T>     the result type
+	 * @return a future bound to {@code context} carrying the outcome of {@code work}
+	 * @throws NullPointerException     if {@code context} or {@code work} is {@code null}
+	 * @throws IllegalArgumentException if {@code context} is not a supported {@link Context} implementation
+	 */
+	@NullUnmarked
+	public static <T> @NonNull Future<T> call(@NonNull Context context, @NonNull Callable<Future<T>> work) {
+		Objects.requireNonNull(context, "context");
+		Objects.requireNonNull(work, "work");
+		if (!(context instanceof ContextInternal internal)) {
+			throw new IllegalArgumentException("Unsupported Vert.x Context implementation: " + context.getClass().getName());
+		}
+		return call(internal, work);
+	}
+
+	@NullUnmarked
+	private static <T> @NonNull Future<T> call(@NonNull ContextInternal context, @NonNull Callable<Future<T>> work) {
 		if (context.isRunningOnContext()) {
 			try {
 				Future<T> result = Objects.requireNonNull(work.call(), "work returned null");
-				return onContext(result);
+				return onContext(context, result);
 			} catch (Throwable t) {
 				return context.failedFuture(t);
 			}
@@ -426,7 +477,8 @@ public final class VertxContext {
 	 * @param <T>                 the result type
 	 * @return a future completing on this context with the blocking task's outcome
 	 */
-	public <T extends @Nullable Object> Future<T> executeBlocking(Callable<T> blockingCodeHandler, boolean ordered) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> executeBlocking(@NonNull Callable<T> blockingCodeHandler, boolean ordered) {
 		Objects.requireNonNull(blockingCodeHandler, "blockingCodeHandler");
 		return context.executeBlocking(blockingCodeHandler, ordered);
 	}
@@ -439,7 +491,8 @@ public final class VertxContext {
 	 * @param <T>                 the result type
 	 * @return a future completing on this context with the blocking task's outcome
 	 */
-	public <T extends @Nullable Object> Future<T> executeBlocking(Callable<T> blockingCodeHandler) {
+	@NullUnmarked
+	public <T> @NonNull Future<T> executeBlocking(@NonNull Callable<T> blockingCodeHandler) {
 		Objects.requireNonNull(blockingCodeHandler, "blockingCodeHandler");
 		return context.executeBlocking(blockingCodeHandler);
 	}

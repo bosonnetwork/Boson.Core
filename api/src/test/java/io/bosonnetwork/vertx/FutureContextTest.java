@@ -22,15 +22,11 @@
 
 package io.bosonnetwork.vertx;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 import io.vertx.core.Context;
 import io.vertx.core.Future;
@@ -44,6 +40,10 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Pins the Vert.x completion-context contract that cross-context handoffs depend on.
@@ -87,7 +87,7 @@ public class FutureContextTest {
 			return promise();
 		}
 
-		<T> Future<T> ownContext(Supplier<Future<T>> work) {
+		<T> Future<T> ownContext(Callable<Future<T>> work) {
 			return callOnContext(work);
 		}
 	}

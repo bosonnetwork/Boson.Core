@@ -24,7 +24,6 @@ package io.bosonnetwork.vertx;
 
 import java.util.Objects;
 import java.util.concurrent.Callable;
-import java.util.function.Supplier;
 
 import io.vertx.core.Context;
 import io.vertx.core.Deployable;
@@ -233,8 +232,9 @@ public abstract class BosonVerticle implements Deployable {
 	 * @param <T>  the result type
 	 * @return the work's result, completed on the caller's context
 	 */
-	protected final <T> Future<T> callOnContext(Supplier<Future<T>> work) {
-		return ContextualFuture.callOnContext(Objects.requireNonNull(vertxContext, "Vert.x context is not available."), work);
+	protected final <T> Future<T> callOnContext(Callable<Future<T>> work) {
+		return ContextualFuture.onCaller(
+				VertxContext.call(Objects.requireNonNull(vertxContext, "Vert.x context is not available."), work));
 	}
 
 
