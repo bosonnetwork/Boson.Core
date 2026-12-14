@@ -400,7 +400,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @deprecated Use {@link VertxContext#call(Context, java.util.concurrent.Callable)} (wrapped with
 	 *             {@link #onCaller(Future)} when caller-context delivery is needed) instead.
 	 */
-	@Deprecated
+	@Deprecated(forRemoval = true)
 	public static <T> @NonNull Future<T> callOnContext(@NonNull Context context, @NonNull Supplier<Future<T>> work) {
 		Objects.requireNonNull(work, "work");
 		return onCaller(VertxContext.call(context, work::get));
@@ -422,7 +422,7 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 *         ran on when the caller has none
 	 * @deprecated Use {@link VertxContext#onVertxThread(Vertx, java.util.concurrent.Callable)} instead.
 	 */
-	@Deprecated
+	@Deprecated(forRemoval = true)
 	public static <T> @NonNull Future<T> callOnVertxThread(@NonNull Vertx vertx, @NonNull Supplier<Future<T>> work) {
 		Objects.requireNonNull(work, "work");
 		return VertxContext.onVertxThread(vertx, work::get);
