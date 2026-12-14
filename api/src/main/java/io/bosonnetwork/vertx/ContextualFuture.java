@@ -397,21 +397,13 @@ public class ContextualFuture<T> extends CompletableFuture<T> implements java.ut
 	 * @param work    the work, started on that context
 	 * @param <T>     the result type
 	 * @return the work's result, completed on the caller's context
+	 * @deprecated Use {@link VertxContext#call(Context, java.util.concurrent.Callable)} (wrapped with
+	 *             {@link #onCaller(Future)} when caller-context delivery is needed) instead.
 	 */
+	@Deprecated
 	public static <T> @NonNull Future<T> callOnContext(@NonNull Context context, @NonNull Supplier<Future<T>> work) {
-		ContextInternal own = (ContextInternal) context;
-		if (own.isRunningOnContext())
-			return onCaller(work.get());
-
-		Promise<T> promise = own.promise();
-		own.runOnContext(v -> {
-			try {
-				work.get().onComplete(ar -> settle(promise, ar.result(), ar.cause()));
-			} catch (Throwable t) {
-				promise.tryFail(t);
-			}
-		});
-		return onCaller(promise.future());
+		Objects.requireNonNull(work, "work");
+		return onCaller(VertxContext.call(context, work::get));
 	}
 
 	/**

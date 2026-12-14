@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -598,5 +599,57 @@ public class VertxContextTest {
 		} finally {
 			vertx2.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 		}
+	}
+
+	@Test
+	void testStaticCallConfinesWorkAndResultToTargetContext(Vertx vertx) throws Exception {
+		ContextInternal target = ((VertxInternal) vertx).createEventLoopContext();
+		ContextInternal caller = ((VertxInternal) vertx).createEventLoopContext();
+		ContextInternal dup = target.duplicate();
+
+		// Off-context call runs on target and completes on target (not caller).
+		var offCtxResumed = new CompletableFuture<Context>();
+		caller.runOnContext(v -> VertxContext.call(target, () -> {
+			assertSame(target, Vertx.currentContext());
+			return Future.succeededFuture("ok");
+		}).onComplete(ar -> offCtxResumed.complete(Vertx.currentContext())));
+		assertSame(target, offCtxResumed.get(5, TimeUnit.SECONDS));
+
+		// Inline call returning a foreign-context future normalizes completion onto target.
+		var foreignResumed = new CompletableFuture<Context>();
+		target.runOnContext(v -> {
+			Promise<String> foreign = caller.promise();
+			VertxContext.call(target, foreign::future)
+					.onComplete(ar -> foreignResumed.complete(Vertx.currentContext()));
+			caller.runOnContext(x -> foreign.complete("foreign"));
+		});
+		assertSame(target, foreignResumed.get(5, TimeUnit.SECONDS));
+
+		// Preserves an explicit duplicated target context.
+		var dupResumed = new CompletableFuture<Context>();
+		caller.runOnContext(v -> VertxContext.call(dup, () -> {
+			assertSame(dup, Vertx.currentContext());
+			return Future.succeededFuture("dup");
+		}).onComplete(ar -> dupResumed.complete(Vertx.currentContext())));
+		assertSame(dup, dupResumed.get(5, TimeUnit.SECONDS));
+
+		// Checked exception translates to a target-bound failed future.
+		var checkedFailCtx = new CompletableFuture<Context>();
+		var checkedCause = new AtomicReference<Throwable>();
+		caller.runOnContext(v -> VertxContext.call(target, () -> {
+			throw new IOException("boom");
+		}).onComplete(ar -> {
+			checkedCause.set(ar.cause());
+			checkedFailCtx.complete(Vertx.currentContext());
+		}));
+		assertSame(target, checkedFailCtx.get(5, TimeUnit.SECONDS));
+		assertTrue(checkedCause.get() instanceof IOException);
+
+		// Rejects null or unsupported Context implementations.
+		assertThrows(NullPointerException.class, () -> VertxContext.call(null, () -> Future.succeededFuture()));
+		assertThrows(NullPointerException.class, () -> VertxContext.call(target, null));
+		Context fake = (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] { Context.class },
+				(proxy, method, args) -> { throw new UnsupportedOperationException(method.getName()); });
+		assertThrows(IllegalArgumentException.class, () -> VertxContext.call(fake, () -> Future.succeededFuture()));
 	}
 }
